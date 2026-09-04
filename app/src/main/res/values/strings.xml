@@ -1,0 +1,12 @@
+<resources>
+    <string name="app_name">One</string>
+    <string name="widget_name">Niagara Glance</string>
+    <string name="widget_description">1:1 Stackable Niagara Glance widget for Niagara Launcher</string>
+    <string name="permission_calendar_title">Calendar Access</string>
+    <string name="permission_calendar_desc">Required to display upcoming agenda events on your widget.</string>
+    <string name="permission_location_title">Location Access</string>
+    <string name="permission_location_desc">Required to fetch local weather and temperature.</string>
+    <string name="btn_grant">Grant Permission</string>
+    <string name="status_granted">Granted</string>
+    <string name="status_not_granted">Not Granted</string>
+</resources>
