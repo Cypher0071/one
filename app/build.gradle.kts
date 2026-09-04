@@ -20,13 +20,16 @@ android {
 
     signingConfigs {
         create("release") {
-            // Configured to point to release keystore when generated
             val keystoreFile = file("keystore/release.jks")
             if (keystoreFile.exists()) {
                 storeFile = keystoreFile
                 storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "one_superapp_pass"
                 keyAlias = System.getenv("KEY_ALIAS") ?: "one_release"
                 keyPassword = System.getenv("KEY_PASSWORD") ?: "one_superapp_pass"
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
             }
         }
     }
