@@ -1,20 +1,46 @@
-*.iml
-.gradle
-/local.properties
-/.idea/
-.idea/
-.vscode/
-.DS_Store
-/build
-/*/build
+# Built application files
 *.apk
 *.ap_
 *.aab
+
+# Files for the ART/Dalvik VM
 *.dex
 *.class
+
+# Java/Kotlin build & cache
+.gradle/
+build/
+/*/build/
+.kotlin/
+
+# Android Studio / IntelliJ / Eclipse / VS Code
+*.iml
+.idea/
+.vscode/
+.eclipse/
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Local & environment configuration
+local.properties
+.env*
+
+# Keystores & sensitive credentials
 *.jks
 *.keystore
-.cxx/
-captures/
-.externalNativeBuild
+
+# OS-generated files
+.DS_Store
+Thumbs.db
+
+# Logs & dumps
+*.log
+*.raw.html
+
+# Python / agent scratch caches
+__pycache__/
+*.py[cod]
+.venv/
+.ruff_cache/
 .system_generated/
