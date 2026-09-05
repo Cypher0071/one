@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Measured 1:1 against Niagara's native glance on 1080x2400 (see sizing notes below):
-     clock glyph height native=96px vs 50sp=110px -> 44sp; row2 heights already equal (46 vs 47px)
-     so row2/agenda stay 16sp. Clock uses platform sans-serif-light: OPPO Sans Regular renders
-     ~50% more ink pixels (9369 vs 6217) than the native thin clock. letterSpacing 0.04 recovers
-     the native clock advance width (280px). Root paddingStart 40dp aligns our left edge (x=73)
-     with the native glance inset (x=138): +65px ~= +24dp @2.6 density. -->
+<!-- Niagara's glance uses Josefin Sans: Light for the clock, SemiBold for rows/agenda.
+     Calibrated on 1080p screenshots (device dp density ~2.63, both widgets same scale):
+     clock band native=97px/241w vs 50sp OPPO=109px/276w -> 50sp Josefin Light (narrower
+     em, 0.66 cap ratio) + 0.03 letter-spacing recovers the 241px advance width.
+     Row text 'S' native=23px wide -> 16sp Josefin SemiBold (native rows carry ~30% more
+     ink per column than OPPO Regular: SemiBold). Band 53px is icon-driven -> bolt 20dp.
+     Root paddingStart 40dp aligns our left edge (x=70) with native inset (x=138). -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -19,13 +20,13 @@
         android:id="@+id/glance_clock"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:fontFamily="sans-serif-light"
+        android:fontFamily="@font/josefin_sans_light"
         android:format12Hour="h:mm"
         android:format24Hour="H:mm"
         android:includeFontPadding="false"
-        android:letterSpacing="0.04"
+        android:letterSpacing="0.03"
         android:textColor="#FFFFFF"
-        android:textSize="44sp" />
+        android:textSize="50sp" />
 
     <!-- Row 2: Date + Battery + Weather (native date sits ~8px right of clock: 4dp start margin) -->
     <LinearLayout
@@ -41,25 +42,25 @@
             android:id="@+id/glance_date"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:fontFamily="@font/oppo_sans"
+            android:fontFamily="@font/josefin_sans_semibold"
             android:includeFontPadding="false"
             android:textColor="#FFFFFF"
             android:textSize="16sp" />
 
-        <!-- Battery Container -->
+        <!-- Battery Container (native text->bolt gap 29px ~= 8dp + glyph bearings) -->
         <LinearLayout
             android:id="@+id/glance_battery_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="10dp"
+            android:layout_marginStart="8dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <ImageView
                 android:id="@+id/glance_battery_bolt"
                 android:layout_width="14dp"
-                android:layout_height="18dp"
-                android:layout_marginEnd="4dp"
+                android:layout_height="20dp"
+                android:layout_marginEnd="2dp"
                 android:contentDescription="@null"
                 android:src="@drawable/ic_glance_charging"
                 android:visibility="gone" />
@@ -68,18 +69,18 @@
                 android:id="@+id/glance_battery_pct"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFamily="@font/oppo_sans"
+                android:fontFamily="@font/josefin_sans_semibold"
                 android:includeFontPadding="false"
                 android:textColor="#FFFFFF"
                 android:textSize="16sp" />
         </LinearLayout>
 
-        <!-- Weather Container -->
+        <!-- Weather Container (native pct->icon gap 33px ~= 10dp; icon->temp 20px ~= 5dp) -->
         <LinearLayout
             android:id="@+id/glance_weather_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12dp"
+            android:layout_marginStart="10dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -95,7 +96,7 @@
                 android:id="@+id/glance_weather_temp"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFamily="@font/oppo_sans"
+                android:fontFamily="@font/josefin_sans_semibold"
                 android:includeFontPadding="false"
                 android:textColor="#FFFFFF"
                 android:textSize="16sp" />
@@ -110,7 +111,7 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="4dp"
         android:layout_marginTop="4dp"
-        android:fontFamily="@font/oppo_sans"
+        android:fontFamily="@font/josefin_sans_semibold"
         android:includeFontPadding="false"
         android:textColor="#FFFFFF"
         android:textSize="16sp"
