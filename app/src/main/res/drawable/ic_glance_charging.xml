@@ -1,13 +1,12 @@
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="14dp"
-    android:height="20dp"
-    android:viewportWidth="24"
-    android:viewportHeight="24">
+    android:width="12dp"
+    android:height="18dp"
+    android:viewportWidth="33"
+    android:viewportHeight="49">
+    <!-- Niagara glance charging bolt, traced pixel-exact (33x49) from reference screenshot.
+         Filled outline with evenOdd interior hole; maps 1:1 to screen px at 440dpi. -->
     <path
-        android:pathData="M14.5,2 L5,13 L11,13 L9.5,22 L19,11 L13,11 Z"
-        android:strokeColor="#FFFFFF"
-        android:strokeWidth="1.6"
-        android:strokeLineJoin="miter"
-        android:strokeMiterLimit="4"
-        android:fillColor="#00000000" />
+        android:fillColor="#FFFFFF"
+        android:fillType="evenOdd"
+        android:pathData="M0,28L0,31L11,31L11,32L12,32L12,33L11,33L11,40L10,40L10,48L11,48L11,49L12,49L12,48L14,48L14,46L15,46L15,45L16,45L16,43L17,43L17,42L18,42L18,41L19,41L19,39L20,39L20,38L21,38L21,36L22,36L22,35L23,35L23,34L24,34L24,32L25,32L25,31L26,31L26,30L27,30L27,28L28,28L28,27L29,27L29,25L30,25L30,24L31,24L31,23L32,23L32,21L33,21L33,18L31,18L31,17L21,17L21,16L22,16L22,9L23,9L23,1L22,1L22,0L21,0L21,1L19,1L19,3L18,3L18,4L17,4L17,6L16,6L16,7L15,7L15,8L14,8L14,10L13,10L13,11L12,11L12,13L11,13L11,14L10,14L10,15L9,15L9,17L8,17L8,18L7,18L7,19L6,19L6,21L5,21L5,22L4,22L4,24L3,24L3,25L2,25L2,26L1,26L1,28ZM7,25L8,25L8,24L9,24L9,22L10,22L10,21L11,21L11,20L12,20L12,18L13,18L13,17L14,17L14,15L15,15L15,14L16,14L16,13L17,13L17,11L18,11L18,14L17,14L17,21L18,21L18,22L26,22L26,24L25,24L25,25L24,25L24,27L23,27L23,28L22,28L22,29L21,29L21,31L20,31L20,32L19,32L19,33L18,33L18,35L17,35L17,36L16,36L16,38L15,38L15,35L16,35L16,28L15,28L15,27L7,27Z" />
 </vector>

@@ -46,8 +46,8 @@ internal object GlanceRenderer {
     private const val CLOCK_TRACKING = 0.04f
     private const val ROW_SP = 16f
     private const val ICON_DP = 16
-    private const val BOLT_W_DP = 14
-    private const val BOLT_H_DP = 20
+    private const val BOLT_W_DP = 11f
+    private const val BOLT_H_DP = 16.34f
     private const val TEXT_COLOR = 0xFFFFFFFF.toInt()
 
     @Volatile private var clockFace: Typeface? = null
@@ -159,7 +159,7 @@ internal object GlanceRenderer {
         val iconBmp = if (cachedWeatherIconRes == iconRes && cachedWeatherIconBmp != null) {
             cachedWeatherIconBmp!!
         } else {
-            val bmp = drawableBitmap(context, iconRes, ICON_DP, ICON_DP)
+            val bmp = drawableBitmap(context, iconRes, ICON_DP.toFloat(), ICON_DP.toFloat())
             cachedWeatherIconRes = iconRes
             cachedWeatherIconBmp = bmp
             bmp
@@ -301,8 +301,8 @@ internal object GlanceRenderer {
     private fun drawableBitmap(
         context: Context,
         @DrawableRes res: Int,
-        widthDp: Int,
-        heightDp: Int
+        widthDp: Float,
+        heightDp: Float
     ): Bitmap {
         val density = context.resources.displayMetrics.density
         val w = (widthDp * density).toInt().coerceAtLeast(1)
