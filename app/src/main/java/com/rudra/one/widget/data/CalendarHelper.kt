@@ -11,11 +11,19 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
+import java.util.TimeZone
 
 data class AgendaItem(
     val title: String,
     val relativeTime: String,
     val additionalCount: Int
+)
+
+private data class CalendarEventInstance(
+    val title: String,
+    val begin: Long,
+    val end: Long,
+    val isAllDay: Boolean
 )
 
 object CalendarHelper {
@@ -29,38 +37,83 @@ object CalendarHelper {
         }
 
         val now = System.currentTimeMillis()
-        val end = now + (48 * 60 * 60 * 1000L) // 48 hours window
+        // Query from beginning of today to 7 days ahead
+        val startOfTodayCal = Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val startWindow = startOfTodayCal.timeInMillis
+        val endWindow = now + (7 * 24 * 60 * 60 * 1000L)
 
         val builder: Uri.Builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
-        ContentUris.appendId(builder, now)
-        ContentUris.appendId(builder, end)
+        ContentUris.appendId(builder, startWindow)
+        ContentUris.appendId(builder, endWindow)
 
         val projection = arrayOf(
             CalendarContract.Instances.TITLE,
             CalendarContract.Instances.BEGIN,
-            CalendarContract.Instances.ALL_DAY
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.STATUS,
+            CalendarContract.Instances.SELF_ATTENDEE_STATUS
+        )
+
+        // Filter out canceled and declined events
+        val selection = "(${CalendarContract.Instances.STATUS} != ?) AND (${CalendarContract.Instances.SELF_ATTENDEE_STATUS} != ?)"
+        val selectionArgs = arrayOf(
+            CalendarContract.Instances.STATUS_CANCELED.toString(),
+            CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED.toString()
         )
 
         var cursor: Cursor? = null
-        val events = mutableListOf<Pair<String, Long>>()
+        val events = mutableListOf<CalendarEventInstance>()
 
         try {
             cursor = context.contentResolver.query(
                 builder.build(),
                 projection,
-                null,
-                null,
+                selection,
+                selectionArgs,
                 "${CalendarContract.Instances.BEGIN} ASC"
             )
 
             cursor?.let {
                 val titleIdx = it.getColumnIndex(CalendarContract.Instances.TITLE)
                 val beginIdx = it.getColumnIndex(CalendarContract.Instances.BEGIN)
+                val endIdx = it.getColumnIndex(CalendarContract.Instances.END)
+                val allDayIdx = it.getColumnIndex(CalendarContract.Instances.ALL_DAY)
 
                 while (it.moveToNext()) {
                     val title = it.getString(titleIdx) ?: "Event"
                     val begin = it.getLong(beginIdx)
-                    events.add(Pair(title, begin))
+                    val end = it.getLong(endIdx)
+                    val isAllDay = it.getInt(allDayIdx) == 1
+
+                    // For timed events, ignore those that already finished
+                    if (!isAllDay && end <= now) {
+                        continue
+                    }
+
+                    // For all-day events, verify if the event date has passed
+                    if (isAllDay) {
+                        val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                            timeInMillis = begin
+                        }
+                        val eventEndUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                            timeInMillis = end
+                        }
+                        val nowUtc = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                            timeInMillis = now
+                        }
+                        // An all-day event ends at midnight UTC of the next day
+                        if (nowUtc.after(eventEndUtc)) {
+                            continue
+                        }
+                    }
+
+                    events.add(CalendarEventInstance(title, begin, end, isAllDay))
                 }
             }
         } catch (e: Exception) {
@@ -72,37 +125,79 @@ object CalendarHelper {
         if (events.isEmpty()) return null
 
         val first = events.first()
-        val relativeText = formatRelativeTime(first.second)
-        val extra = if (events.size > 1) events.size - 1 else 0
+        val relativeText = formatRelativeTime(first, now)
+
+        // Count other events occurring on the same day as the first event (e.g. "+1" today)
+        val firstEventDateKey = getEventDateKey(first)
+        val otherEventsSameDay = events.drop(1).count { event ->
+            getEventDateKey(event) == firstEventDateKey
+        }
 
         return AgendaItem(
-            title = first.first,
+            title = first.title,
             relativeTime = relativeText,
-            additionalCount = extra
+            additionalCount = otherEventsSameDay
         )
     }
 
-    private fun formatRelativeTime(timeMs: Long): String {
-        val nowCal = Calendar.getInstance()
-        val eventCal = Calendar.getInstance().apply { timeInMillis = timeMs }
+    private fun getEventDateKey(event: CalendarEventInstance): String {
+        return if (event.isAllDay) {
+            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = event.begin
+            }
+            "${utcCal.get(Calendar.YEAR)}-${utcCal.get(Calendar.DAY_OF_YEAR)}"
+        } else {
+            val localCal = Calendar.getInstance().apply {
+                timeInMillis = event.begin
+            }
+            "${localCal.get(Calendar.YEAR)}-${localCal.get(Calendar.DAY_OF_YEAR)}"
+        }
+    }
 
-        val diffMs = timeMs - nowCal.timeInMillis
-        val diffHours = diffMs / (1000 * 60 * 60)
+    private fun formatRelativeTime(event: CalendarEventInstance, nowMs: Long): String {
+        val todayCal = Calendar.getInstance().apply { timeInMillis = nowMs }
+        val todayYear = todayCal.get(Calendar.YEAR)
+        val todayDayOfYear = todayCal.get(Calendar.DAY_OF_YEAR)
+
+        if (event.isAllDay) {
+            // All-day events are stored in UTC
+            val utcCal = Calendar.getInstance(TimeZone.getTimeZone("UTC")).apply {
+                timeInMillis = event.begin
+            }
+            val eventYear = utcCal.get(Calendar.YEAR)
+            val eventDayOfYear = utcCal.get(Calendar.DAY_OF_YEAR)
+
+            return when {
+                eventYear == todayYear && eventDayOfYear == todayDayOfYear -> "today"
+                eventYear == todayYear && eventDayOfYear == todayDayOfYear + 1 -> "tomorrow"
+                else -> {
+                    val dateFormat = SimpleDateFormat("EEE", Locale.getDefault()).apply {
+                        timeZone = TimeZone.getTimeZone("UTC")
+                    }
+                    dateFormat.format(Date(event.begin))
+                }
+            }
+        }
+
+        // Timed event
+        val eventCal = Calendar.getInstance().apply { timeInMillis = event.begin }
+        val eventYear = eventCal.get(Calendar.YEAR)
+        val eventDayOfYear = eventCal.get(Calendar.DAY_OF_YEAR)
+
+        val diffMs = event.begin - nowMs
+        val diffMinutes = diffMs / (60 * 1000)
+
+        val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
+        val timeStr = timeFormat.format(Date(event.begin)).lowercase(Locale.getDefault())
 
         return when {
-            diffHours in 0..1 -> "in ${diffMs / (1000 * 60)}m"
-            nowCal.get(Calendar.DAY_OF_YEAR) == eventCal.get(Calendar.DAY_OF_YEAR) &&
-                    nowCal.get(Calendar.YEAR) == eventCal.get(Calendar.YEAR) -> {
-                val timeFormat = SimpleDateFormat("h:mm a", Locale.getDefault())
-                "today · ${timeFormat.format(Date(timeMs))}"
-            }
-            nowCal.get(Calendar.DAY_OF_YEAR) + 1 == eventCal.get(Calendar.DAY_OF_YEAR) &&
-                    nowCal.get(Calendar.YEAR) == eventCal.get(Calendar.YEAR) -> {
-                "tomorrow"
-            }
+            event.begin <= nowMs && event.end > nowMs -> "now"
+            diffMinutes in 1..59 -> "in ${diffMinutes}m"
+            eventYear == todayYear && eventDayOfYear == todayDayOfYear -> timeStr
+            eventYear == todayYear && eventDayOfYear == todayDayOfYear + 1 -> "tomorrow · $timeStr"
             else -> {
-                val dateFormat = SimpleDateFormat("EEE", Locale.getDefault())
-                dateFormat.format(Date(timeMs))
+                val dayFormat = SimpleDateFormat("EEE", Locale.getDefault())
+                "${dayFormat.format(Date(event.begin))} · $timeStr"
             }
         }
     }
