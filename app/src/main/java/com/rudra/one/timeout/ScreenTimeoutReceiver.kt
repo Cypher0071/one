@@ -22,17 +22,9 @@ class ScreenTimeoutReceiver : BroadcastReceiver() {
                 ScreenTimeoutHelper.notifyTileService(context)
             }
             Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED -> {
-                if (ScreenTimeoutHelper.isTileActive(context)) {
-                    val remainingMs = ScreenTimeoutHelper.getRemainingTimeMs(context)
-                    if (remainingMs > 0) {
-                        Log.i(TAG, "Device restarted/updated while tile active; re-arming for ${remainingMs}ms")
-                        ScreenTimeoutHelper.ensureActiveWakeLock(context)
-                        ScreenTimeoutHelper.scheduleAutoExpireAlarm(context, remainingMs)
-                    } else {
-                        Log.i(TAG, "Device restarted/updated with expired tile session; cleaning up")
-                        ScreenTimeoutHelper.deactivate(context)
-                    }
-                }
+                Log.i(TAG, "Device restarted or package replaced; ensuring active screen timeout state")
+                ScreenTimeoutHelper.ensureActiveSession(context)
+                ScreenTimeoutHelper.notifyTileService(context)
             }
         }
     }

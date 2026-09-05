@@ -32,6 +32,7 @@ class ScreenTimeoutTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
+        ScreenTimeoutHelper.ensureActiveSession(this)
         updateTileState()
         registerObserver()
     }
@@ -112,8 +113,8 @@ class ScreenTimeoutTileService : TileService() {
                 }
                 tile.contentDescription = getString(R.string.tile_content_desc, subtitle)
 
-                // Ensure hardware WakeLock is held if process was restarted
-                ScreenTimeoutHelper.ensureActiveWakeLock(this)
+                // Ensure hardware WakeLock and alarm are intact if process was restarted
+                ScreenTimeoutHelper.ensureActiveSession(this)
             } else {
                 tile.state = Tile.STATE_INACTIVE
                 val timeout = overrideTimeout ?: currentSystemTimeout
@@ -136,13 +137,20 @@ class ScreenTimeoutTileService : TileService() {
         val observer = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) {
                 super.onChange(selfChange)
-                // When tile is not active, observe system changes to update label and original timeout
                 if (!ScreenTimeoutHelper.isTileActive(this@ScreenTimeoutTileService)) {
                     val current = ScreenTimeoutHelper.getCurrentTimeout(this@ScreenTimeoutTileService)
-                    if (current > 0 && current < ScreenTimeoutHelper.TIMEOUT_10M) {
+                    if (current > 0 && !ScreenTimeoutHelper.isExtendedTimeout(current)) {
                         ScreenTimeoutHelper.saveOriginalTimeout(this@ScreenTimeoutTileService, current)
                     }
                     updateTileState()
+                } else {
+                    // Tile is active: check if OEM power manager reverted system timeout while listening
+                    val current = ScreenTimeoutHelper.getCurrentTimeout(this@ScreenTimeoutTileService)
+                    if (!ScreenTimeoutHelper.isExtendedTimeout(current)) {
+                        val applied = ScreenTimeoutHelper.getActualAppliedTimeout(this@ScreenTimeoutTileService)
+                        Log.i(TAG, "OEM reverted SCREEN_OFF_TIMEOUT to $current ms during active session; restoring $applied ms")
+                        ScreenTimeoutHelper.setTimeout(this@ScreenTimeoutTileService, applied)
+                    }
                 }
             }
         }

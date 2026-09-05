@@ -172,14 +172,15 @@ object ScreenTimeoutHelper {
 
     /**
      * Saves the original screen timeout before toggling to 30m.
-     * Only saves if valid and not already 30m.
+     * Only saves if the tile is not already active, valid, and not extended.
      */
     fun saveOriginalTimeout(context: Context, timeoutMs: Int) {
-        if (timeoutMs != TIMEOUT_30M && timeoutMs > 0 && timeoutMs !in 1_790_000..1_810_000) {
-            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val isAlreadyActive = prefs.getBoolean(KEY_TILE_ACTIVE, false)
+        if (!isAlreadyActive && timeoutMs > 0 && !is30mActive(timeoutMs)) {
+            prefs.edit()
                 .putInt(KEY_ORIGINAL_TIMEOUT, timeoutMs)
-                .apply()
+                .commit()
         }
     }
 
@@ -204,7 +205,7 @@ object ScreenTimeoutHelper {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_ORIGINAL_TIMEOUT)
-            .apply()
+            .commit()
     }
 
     /**
@@ -216,10 +217,19 @@ object ScreenTimeoutHelper {
     }
 
     /**
-     * Legacy alias for [is30mActive].
+     * Checks if the timeout is extended (either 30m or 10m clamped fallback).
      */
     fun isExtendedTimeout(ms: Int): Boolean {
-        return is30mActive(ms)
+        return is30mActive(ms) || (ms in 590_000..610_000)
+    }
+
+    /**
+     * Retrieves the actual timeout applied when active (e.g. 30m or clamped 10m).
+     */
+    fun getActualAppliedTimeout(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val applied = prefs.getInt(KEY_ACTUAL_TIMEOUT, TIMEOUT_30M)
+        return if (applied > 0) applied else TIMEOUT_30M
     }
 
     /**
@@ -235,11 +245,19 @@ object ScreenTimeoutHelper {
         }
 
         val activatedAt = prefs.getLong(KEY_ACTIVATED_AT, 0L)
-        val elapsed = System.currentTimeMillis() - activatedAt
-        if (elapsed >= TIMEOUT_30M || elapsed < 0) {
+        if (activatedAt <= 0L) {
+            prefs.edit().putLong(KEY_ACTIVATED_AT, System.currentTimeMillis()).commit()
+            return true
+        }
+
+        val now = System.currentTimeMillis()
+        val elapsed = now - activatedAt
+        if (elapsed >= TIMEOUT_30M) {
             Log.i(TAG, "isTileActive: 30m session expired (elapsed=${elapsed}ms); auto-deactivating")
             deactivate(context)
             return false
+        } else if (elapsed < -60_000L) {
+            prefs.edit().putLong(KEY_ACTIVATED_AT, now).commit()
         }
 
         return true
@@ -267,7 +285,7 @@ object ScreenTimeoutHelper {
      */
     fun activate(context: Context): Int {
         val currentTimeout = getCurrentTimeout(context)
-        if (currentTimeout > 0 && currentTimeout < TIMEOUT_10M) {
+        if (currentTimeout > 0 && !is30mActive(currentTimeout)) {
             saveOriginalTimeout(context, currentTimeout)
         }
 
@@ -275,7 +293,7 @@ object ScreenTimeoutHelper {
         prefs.edit()
             .putBoolean(KEY_TILE_ACTIVE, true)
             .putLong(KEY_ACTIVATED_AT, System.currentTimeMillis())
-            .apply()
+            .commit()
 
         // Acquire hardware WakeLock for 30 minutes to guarantee display stays on
         acquireWakeLock(context, TIMEOUT_30M.toLong())
@@ -298,7 +316,7 @@ object ScreenTimeoutHelper {
                 appliedTimeout = if (fallbackReadBack in 590_000..610_000) fallbackReadBack else TIMEOUT_30M
             }
         }
-        prefs.edit().putInt(KEY_ACTUAL_TIMEOUT, appliedTimeout).apply()
+        prefs.edit().putInt(KEY_ACTUAL_TIMEOUT, appliedTimeout).commit()
 
         notifyTileService(context)
         return TIMEOUT_30M
@@ -317,7 +335,7 @@ object ScreenTimeoutHelper {
             .putBoolean(KEY_TILE_ACTIVE, false)
             .remove(KEY_ACTIVATED_AT)
             .remove(KEY_ACTUAL_TIMEOUT)
-            .apply()
+            .commit()
 
         releaseWakeLock()
         cancelAutoExpireAlarm(context)
@@ -473,7 +491,8 @@ object ScreenTimeoutHelper {
     }
 
     /**
-     * Schedules an exact AlarmManager alarm to automatically expire the 30m session.
+     * Schedules an AlarmManager alarm to automatically expire the 30m session.
+     * Checks canScheduleExactAlarms() on Android 12+ (API 31+) to avoid SecurityException.
      */
     @SuppressLint("ScheduleExactAlarm")
     fun scheduleAutoExpireAlarm(context: Context, delayMs: Long = TIMEOUT_30M.toLong()) {
@@ -485,15 +504,60 @@ object ScreenTimeoutHelper {
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             val pi = PendingIntent.getBroadcast(context, REQUEST_CODE_AUTO_EXPIRE, intent, flags)
             val triggerAt = System.currentTimeMillis() + delayMs
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.canScheduleExactAlarms()
             } else {
-                am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                true
             }
-            Log.d(TAG, "Scheduled auto-expire alarm in ${delayMs}ms")
+
+            if (canExact) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } else {
+                    am.setExact(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            } else {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                } else {
+                    am.set(AlarmManager.RTC_WAKEUP, triggerAt, pi)
+                }
+            }
+            Log.d(TAG, "Scheduled auto-expire alarm in ${delayMs}ms (exact=$canExact)")
         } catch (e: Exception) {
             Log.w(TAG, "Failed to schedule auto-expire alarm", e)
         }
+    }
+
+    /**
+     * Validates and repairs active stay-awake state:
+     * 1. Confirms session has not expired; deactivates if expired.
+     * 2. Re-acquires WakeLock if dropped.
+     * 3. Checks if ColorOS / OEM power management reverted SCREEN_OFF_TIMEOUT while panel was dismissed;
+     *    if reverted, re-asserts the extended timeout.
+     * 4. Ensures auto-expire alarm is scheduled for remaining session duration.
+     */
+    fun ensureActiveSession(context: Context) {
+        if (!isTileActive(context)) return
+        val remaining = getRemainingTimeMs(context)
+        if (remaining <= 0) {
+            deactivate(context)
+            return
+        }
+
+        ensureActiveWakeLock(context)
+
+        if (hasWriteSettingsPermission(context)) {
+            val current = getCurrentTimeout(context)
+            val applied = getActualAppliedTimeout(context)
+            if (!isExtendedTimeout(current)) {
+                Log.i(TAG, "OEM reverted SCREEN_OFF_TIMEOUT to $current ms; re-asserting $applied ms")
+                setTimeout(context, applied)
+            }
+        }
+
+        scheduleAutoExpireAlarm(context, remaining)
     }
 
     /**

@@ -27,11 +27,21 @@ class ScreenTimeoutHelperTest {
     }
 
     @Test
-    fun testIsExtendedTimeout_matchesIs30mActive() {
+    fun testIsExtendedTimeout_includes30mAnd10mFallback() {
         assertTrue(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_30M))
+        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(1_800_000))
+        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(1_805_000))
+        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_10M))
+        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(600_000))
+        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(595_000))
+
         assertFalse(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_15S))
         assertFalse(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_30S))
         assertFalse(ScreenTimeoutHelper.isExtendedTimeout(60_000))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(120_000))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(300_000))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(0))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(-1))
     }
 
     @Test

@@ -117,7 +117,7 @@
 
         <receiver
             android:name=".timeout.ScreenTimeoutReceiver"
-            android:exported="false">
+            android:exported="true">
             <intent-filter>
                 <action android:name="com.rudra.one.timeout.ACTION_TIMEOUT_EXPIRED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

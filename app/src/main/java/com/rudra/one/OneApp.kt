@@ -15,7 +15,7 @@ class OneApp : Application() {
         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this)
         NiagaraGlanceService.startIfWidgetsExist(this)
         if (ScreenTimeoutHelper.isTileActive(this)) {
-            ScreenTimeoutHelper.ensureActiveWakeLock(this)
+            ScreenTimeoutHelper.ensureActiveSession(this)
         }
     }
 }
