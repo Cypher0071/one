@@ -20,14 +20,17 @@ object ScreenTimeoutHelper {
     const val TIMEOUT_30M = 1_800_000
 
     /**
-     * Standard timeout presets:
-     * 15s -> 30s -> 30m
+     * Fallback timeout to restore if no original timeout was saved or if the original was 30m.
      */
-    val PRESET_TIMEOUTS = listOf(
-        TIMEOUT_15S,
-        TIMEOUT_30S,
-        TIMEOUT_30M
-    )
+    const val DEFAULT_FALLBACK_TIMEOUT = TIMEOUT_30S
+
+    const val PREFS_NAME = "screen_timeout_prefs"
+    const val KEY_ORIGINAL_TIMEOUT = "original_screen_timeout"
+
+    /**
+     * Presets list with only 30m after removing 15s and 30s.
+     */
+    val PRESET_TIMEOUTS = listOf(TIMEOUT_30M)
 
     /**
      * Check if the app has permission to write system settings (WRITE_SETTINGS).
@@ -140,40 +143,102 @@ object ScreenTimeoutHelper {
     }
 
     /**
-     * Computes the next timeout when cycling through presets.
-     * If current timeout matches a preset, advances to the next one (wraps around).
-     * If current timeout is not in presets, picks the next strictly larger preset, or wraps to first.
+     * Saves the original screen timeout before toggling to 30m.
+     * Only saves if valid and not already 30m.
      */
-    fun getNextTimeout(currentMs: Int, presets: List<Int> = PRESET_TIMEOUTS): Int {
-        if (presets.isEmpty()) return TIMEOUT_30S
-
-        // If current timeout is negative or 0 (some OEMs use -1 for never), treat as last and wrap to first
-        if (currentMs <= 0) {
-            return presets.first()
+    fun saveOriginalTimeout(context: Context, timeoutMs: Int) {
+        if (timeoutMs != TIMEOUT_30M && timeoutMs > 0) {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_ORIGINAL_TIMEOUT, timeoutMs)
+                .apply()
         }
-
-        // If current timeout exactly matches one of the presets
-        val currentIndex = presets.indexOf(currentMs)
-        if (currentIndex != -1) {
-            return presets[(currentIndex + 1) % presets.size]
-        }
-
-        // If current timeout is greater than or equal to the largest preset, wrap to first
-        val maxPreset = presets.maxOrNull() ?: TIMEOUT_30M
-        if (currentMs >= maxPreset) {
-            return presets.first()
-        }
-
-        // Otherwise find the next preset strictly greater than current
-        return presets.firstOrNull { it > currentMs } ?: presets.first()
     }
 
     /**
-     * Returns true if the timeout is extended (>= 30 minutes or Always On),
-     * suitable for showing an active/highlighted Quick Settings tile state.
+     * Retrieves the saved original timeout, falling back to [DEFAULT_FALLBACK_TIMEOUT] (30s)
+     * if not found, invalid, or equal to 30m.
+     */
+    fun getOriginalTimeout(context: Context): Int {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val saved = prefs.getInt(KEY_ORIGINAL_TIMEOUT, -1)
+        return if (saved > 0 && saved != TIMEOUT_30M) {
+            saved
+        } else {
+            DEFAULT_FALLBACK_TIMEOUT
+        }
+    }
+
+    /**
+     * Clears the saved original timeout from SharedPreferences.
+     */
+    fun clearOriginalTimeout(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_ORIGINAL_TIMEOUT)
+            .apply()
+    }
+
+    /**
+     * Returns true if 30 minutes screen timeout is currently active.
+     */
+    fun is30mActive(timeoutMs: Int): Boolean {
+        return timeoutMs == TIMEOUT_30M
+    }
+
+    /**
+     * Legacy alias for [is30mActive].
      */
     fun isExtendedTimeout(ms: Int): Boolean {
-        return ms >= TIMEOUT_30M || ms <= 0
+        return is30mActive(ms)
+    }
+
+    /**
+     * Computes the target timeout when toggling:
+     * - If currently 30m (active), reverts to the saved original timeout (or [DEFAULT_FALLBACK_TIMEOUT]).
+     * - If not 30m (inactive), activates 30m.
+     */
+    fun getNextToggleTimeout(currentMs: Int, originalMs: Int = DEFAULT_FALLBACK_TIMEOUT): Int {
+        return if (is30mActive(currentMs)) {
+            if (originalMs > 0 && originalMs != TIMEOUT_30M) {
+                originalMs
+            } else {
+                DEFAULT_FALLBACK_TIMEOUT
+            }
+        } else {
+            TIMEOUT_30M
+        }
+    }
+
+    /**
+     * Computes the next timeout (alias for [getNextToggleTimeout]).
+     */
+    fun getNextTimeout(currentMs: Int, presets: List<Int> = PRESET_TIMEOUTS): Int {
+        return getNextToggleTimeout(currentMs)
+    }
+
+    /**
+     * Executes the toggle logic:
+     * - If currently 30m: reverts to original timeout (or fallback 30s).
+     * - If not 30m: saves current timeout as original (if not 30m) and sets to 30m.
+     * Returns the new timeout in ms if successful, or null on failure.
+     */
+    fun toggleTimeout(context: Context): Int? {
+        if (!hasWriteSettingsPermission(context)) {
+            Log.w(TAG, "Cannot toggle timeout: WRITE_SETTINGS permission not granted")
+            return null
+        }
+        val currentTimeout = getCurrentTimeout(context)
+        val targetTimeout: Int
+        if (!is30mActive(currentTimeout)) {
+            saveOriginalTimeout(context, currentTimeout)
+            targetTimeout = TIMEOUT_30M
+        } else {
+            targetTimeout = getOriginalTimeout(context)
+        }
+
+        val success = setTimeout(context, targetTimeout)
+        return if (success) targetTimeout else null
     }
 
     /**

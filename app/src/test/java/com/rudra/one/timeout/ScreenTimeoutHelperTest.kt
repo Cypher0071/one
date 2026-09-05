@@ -8,63 +8,82 @@ import org.junit.Test
 class ScreenTimeoutHelperTest {
 
     @Test
-    fun testPresetTimeouts_containsOnlyThreeValues() {
-        assertEquals(3, ScreenTimeoutHelper.PRESET_TIMEOUTS.size)
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.PRESET_TIMEOUTS[0])
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.PRESET_TIMEOUTS[1])
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.PRESET_TIMEOUTS[2])
+    fun testPresets_only30mRemains() {
+        assertEquals(1, ScreenTimeoutHelper.PRESET_TIMEOUTS.size)
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.PRESET_TIMEOUTS[0])
     }
 
     @Test
-    fun testGetNextTimeout_cyclesStrictlyThrough15s30s30m() {
-        // 15s -> 30s
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.getNextTimeout(ScreenTimeoutHelper.TIMEOUT_15S))
-        // 30s -> 30m
+    fun testIs30mActive() {
+        assertTrue(ScreenTimeoutHelper.is30mActive(ScreenTimeoutHelper.TIMEOUT_30M))
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_800_000))
+
+        assertFalse(ScreenTimeoutHelper.is30mActive(ScreenTimeoutHelper.TIMEOUT_15S))
+        assertFalse(ScreenTimeoutHelper.is30mActive(ScreenTimeoutHelper.TIMEOUT_30S))
+        assertFalse(ScreenTimeoutHelper.is30mActive(60_000))
+        assertFalse(ScreenTimeoutHelper.is30mActive(120_000))
+        assertFalse(ScreenTimeoutHelper.is30mActive(0))
+        assertFalse(ScreenTimeoutHelper.is30mActive(-1))
+    }
+
+    @Test
+    fun testIsExtendedTimeout_matchesIs30mActive() {
+        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_30M))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_15S))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(ScreenTimeoutHelper.TIMEOUT_30S))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(60_000))
+    }
+
+    @Test
+    fun testGetNextToggleTimeout_whenInactive_togglesTo30m() {
+        // Toggling ON from any non-30m timeout activates 30 minutes
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_15S, 15_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30S, 30_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(60_000, 60_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(120_000, 120_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(300_000, 300_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(600_000, 600_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(0, 30_000))
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextToggleTimeout(-1, 30_000))
+    }
+
+    @Test
+    fun testGetNextToggleTimeout_whenActive_revertsToOriginal() {
+        // Toggling OFF from 30m restores user's original setting
+        assertEquals(15_000, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 15_000))
+        assertEquals(30_000, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 30_000))
+        assertEquals(60_000, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 60_000))
+        assertEquals(120_000, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 120_000))
+        assertEquals(300_000, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 300_000))
+        assertEquals(600_000, ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 600_000))
+    }
+
+    @Test
+    fun testGetNextToggleTimeout_whenActive_andOriginalIsInvalidOr30m_fallsBackTo30s() {
+        // Fallback to 30s when original was not captured, 0, negative, or equal to 30m
+        assertEquals(
+            ScreenTimeoutHelper.DEFAULT_FALLBACK_TIMEOUT,
+            ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.TIMEOUT_30M)
+        )
+        assertEquals(
+            ScreenTimeoutHelper.DEFAULT_FALLBACK_TIMEOUT,
+            ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, 0)
+        )
+        assertEquals(
+            ScreenTimeoutHelper.DEFAULT_FALLBACK_TIMEOUT,
+            ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M, -1)
+        )
+        assertEquals(
+            ScreenTimeoutHelper.DEFAULT_FALLBACK_TIMEOUT,
+            ScreenTimeoutHelper.getNextToggleTimeout(ScreenTimeoutHelper.TIMEOUT_30M)
+        )
+    }
+
+    @Test
+    fun testGetNextTimeout_aliasWorksAsToggle() {
+        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(ScreenTimeoutHelper.TIMEOUT_15S))
         assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(ScreenTimeoutHelper.TIMEOUT_30S))
-        // 30m -> 15s (wraps around)
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(ScreenTimeoutHelper.TIMEOUT_30M))
-    }
-
-    @Test
-    fun testGetNextTimeout_handlesIntermediateAndBoundaryValues() {
-        // Below 15s -> advances to 15s
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(5_000))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(10_000))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(14_999))
-
-        // Between 15s and 30s -> advances to 30s
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.getNextTimeout(15_001))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.getNextTimeout(16_000))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.getNextTimeout(20_000))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.getNextTimeout(29_999))
-
-        // Between 30s and 30m -> advances to 30m
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(30_001))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(45_000))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(60_000)) // 1m
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(120_000)) // 2m
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(300_000)) // 5m
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(600_000)) // 10m
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30M, ScreenTimeoutHelper.getNextTimeout(1_799_999))
-
-        // Equal to or greater than 30m -> wraps to 15s
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(ScreenTimeoutHelper.TIMEOUT_30M))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(1_800_001))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(3_600_000)) // 1 hour
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(Int.MAX_VALUE))
-    }
-
-    @Test
-    fun testGetNextTimeout_handlesNegativeAndZeroValues() {
-        // OEM values like -1 for Never or 0 -> wrap to first preset (15s)
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(-1))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(0))
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_15S, ScreenTimeoutHelper.getNextTimeout(-999))
-    }
-
-    @Test
-    fun testGetNextTimeout_handlesEmptyPresets() {
-        assertEquals(ScreenTimeoutHelper.TIMEOUT_30S, ScreenTimeoutHelper.getNextTimeout(15_000, emptyList()))
+        assertEquals(ScreenTimeoutHelper.DEFAULT_FALLBACK_TIMEOUT, ScreenTimeoutHelper.getNextTimeout(ScreenTimeoutHelper.TIMEOUT_30M))
     }
 
     @Test
@@ -99,20 +118,5 @@ class ScreenTimeoutHelperTest {
         assertEquals("2 minutes", ScreenTimeoutHelper.formatTimeoutVerbose(120_000))
         assertEquals("1 min 1 sec", ScreenTimeoutHelper.formatTimeoutVerbose(61_000))
         assertEquals("2 mins 15 secs", ScreenTimeoutHelper.formatTimeoutVerbose(135_000))
-    }
-
-    @Test
-    fun testIsExtendedTimeout() {
-        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(15_000))
-        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(30_000))
-        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(60_000))
-        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(1_799_999))
-
-        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(1_800_000)) // 30m
-        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(1_800_001))
-        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(3_600_000)) // 1h
-        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(Int.MAX_VALUE)) // Always
-        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(-1))
-        assertTrue(ScreenTimeoutHelper.isExtendedTimeout(0))
     }
 }

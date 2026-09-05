@@ -43,18 +43,12 @@ import androidx.compose.ui.unit.sp
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
-import android.database.ContentObserver
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.widget.Toast
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.ui.res.stringResource
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -147,31 +141,11 @@ fun OneAppScreen() {
         mutableStateOf(ScreenTimeoutHelper.hasWriteSettingsPermission(context))
     }
 
-    var currentTimeout by remember {
-        mutableIntStateOf(ScreenTimeoutHelper.getCurrentTimeout(context))
-    }
-
     // Settings-backed grants (battery optimization, exact alarms, write settings) have no
     // activity-result callback. Re-query everything on return so the cards
     // flip to Granted immediately (fixes stale Zero-Lag status).
     val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context) {
-        val mainHandler = Handler(Looper.getMainLooper())
-        val timeoutObserver = object : ContentObserver(mainHandler) {
-            override fun onChange(selfChange: Boolean) {
-                super.onChange(selfChange)
-                currentTimeout = ScreenTimeoutHelper.getCurrentTimeout(context)
-                hasWriteSettingsPermission = ScreenTimeoutHelper.hasWriteSettingsPermission(context)
-            }
-        }
-        val timeoutUri = Settings.System.getUriFor(Settings.System.SCREEN_OFF_TIMEOUT)
-        if (timeoutUri != null) {
-            try {
-                context.contentResolver.registerContentObserver(timeoutUri, false, timeoutObserver)
-            } catch (_: Exception) {
-            }
-        }
-
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasCalendarPermission = ContextCompat.checkSelfPermission(
@@ -202,16 +176,11 @@ fun OneAppScreen() {
                     true
                 }
                 hasWriteSettingsPermission = ScreenTimeoutHelper.hasWriteSettingsPermission(context)
-                currentTimeout = ScreenTimeoutHelper.getCurrentTimeout(context)
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            try {
-                context.contentResolver.unregisterContentObserver(timeoutObserver)
-            } catch (_: Exception) {
-            }
         }
     }
 
@@ -268,29 +237,15 @@ fun OneAppScreen() {
                 modifier = Modifier.padding(top = 4.dp, bottom = 28.dp)
             )
 
-            // Screen Timeout Quick Settings Tile Card
-            ScreenTimeoutCard(
-                hasPermission = hasWriteSettingsPermission,
-                currentTimeout = currentTimeout,
-                onGrantPermission = {
+            // Screen Timeout Quick Settings Tile Permission Card
+            PermissionCard(
+                title = "Screen Timeout Quick Tile",
+                description = "Required to toggle 30-minute screen timeout directly from your Quick Settings panel.",
+                isGranted = hasWriteSettingsPermission,
+                onGrantClick = {
                     val opened = ScreenTimeoutHelper.openWriteSettings(context)
                     if (!opened) {
                         Toast.makeText(context, "Unable to open system settings", Toast.LENGTH_SHORT).show()
-                    }
-                },
-                onSelectTimeout = { timeoutMs ->
-                    if (!hasWriteSettingsPermission) {
-                        Toast.makeText(context, "Grant 'Modify system settings' permission first", Toast.LENGTH_SHORT).show()
-                        ScreenTimeoutHelper.openWriteSettings(context)
-                    } else {
-                        val success = ScreenTimeoutHelper.setTimeout(context, timeoutMs)
-                        if (success) {
-                            currentTimeout = timeoutMs
-                            val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(timeoutMs)
-                            Toast.makeText(context, "Screen timeout set to $verbose", Toast.LENGTH_SHORT).show()
-                        } else {
-                            Toast.makeText(context, "Failed to update timeout", Toast.LENGTH_SHORT).show()
-                        }
                     }
                 }
             )
@@ -467,133 +422,3 @@ fun PermissionCard(
     }
 }
 
-@Composable
-fun ScreenTimeoutCard(
-    hasPermission: Boolean,
-    currentTimeout: Int,
-    onGrantPermission: () -> Unit,
-    onSelectTimeout: (Int) -> Unit
-) {
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
-        shape = RoundedCornerShape(16.dp)
-    ) {
-        Column(modifier = Modifier.padding(20.dp)) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = stringResource(R.string.screen_timeout_card_title),
-                    fontWeight = FontWeight.SemiBold,
-                    fontFamily = WorkSans,
-                    color = Color.White,
-                    fontSize = 17.sp,
-                    modifier = Modifier
-                        .weight(1f)
-                        .padding(end = 12.dp)
-                )
-                Text(
-                    text = stringResource(if (hasPermission) R.string.status_granted else R.string.status_not_granted),
-                    fontSize = 13.sp,
-                    color = if (hasPermission) Color(0xFF4CAF50) else Color(0xFFFF9800),
-                    fontWeight = FontWeight.Medium,
-                    maxLines = 1,
-                    softWrap = false,
-                    textAlign = TextAlign.End
-                )
-            }
-
-            Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = stringResource(R.string.screen_timeout_card_desc),
-                fontSize = 13.sp,
-                color = Color(0xFF9E9E9E),
-                lineHeight = 18.sp
-            )
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = stringResource(R.string.screen_timeout_current_label),
-                    fontSize = 14.sp,
-                    color = Color(0xFFCCCCCC),
-                    fontWeight = FontWeight.Medium
-                )
-                Text(
-                    text = ScreenTimeoutHelper.formatTimeoutVerbose(currentTimeout),
-                    fontSize = 14.sp,
-                    color = if (ScreenTimeoutHelper.isExtendedTimeout(currentTimeout)) Color(0xFF81C784) else Color.White,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = stringResource(R.string.screen_timeout_presets_title),
-                fontSize = 12.sp,
-                color = Color(0xFF888888),
-                fontWeight = FontWeight.Medium
-            )
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            val presets = ScreenTimeoutHelper.PRESET_TIMEOUTS
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                presets.forEach { preset ->
-                    val isSelected = (preset == currentTimeout)
-                    Button(
-                        onClick = { onSelectTimeout(preset) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(36.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = if (isSelected) Color(0xFF4CAF50) else Color(0xFF2C2C2C),
-                            contentColor = if (isSelected) Color.Black else Color.White
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 2.dp, vertical = 0.dp)
-                    ) {
-                        Text(
-                            text = ScreenTimeoutHelper.formatTimeout(preset),
-                            fontSize = 12.sp,
-                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
-                        )
-                    }
-                }
-            }
-
-            if (!hasPermission) {
-                Spacer(modifier = Modifier.height(12.dp))
-                Button(
-                    onClick = onGrantPermission,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                    shape = RoundedCornerShape(8.dp)
-                ) {
-                    Text(
-                        text = stringResource(R.string.btn_grant_modify_settings),
-                        color = Color.Black,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            Text(
-                text = stringResource(R.string.screen_timeout_qs_instructions),
-                fontSize = 12.sp,
-                color = Color(0xFFAAAAAA),
-                lineHeight = 18.sp
-            )
-        }
-    }
-}

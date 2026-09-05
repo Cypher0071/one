@@ -55,13 +55,10 @@ class ScreenTimeoutTileService : TileService() {
             return
         }
 
-        val currentTimeout = ScreenTimeoutHelper.getCurrentTimeout(this)
-        val nextTimeout = ScreenTimeoutHelper.getNextTimeout(currentTimeout)
-
-        val success = ScreenTimeoutHelper.setTimeout(this, nextTimeout)
-        if (success) {
-            updateTileState(nextTimeout)
-            val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(nextTimeout)
+        val newTimeout = ScreenTimeoutHelper.toggleTimeout(this)
+        if (newTimeout != null) {
+            updateTileState(newTimeout)
+            val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(newTimeout)
             Toast.makeText(
                 this,
                 getString(R.string.screen_timeout_set_toast, verbose),
@@ -100,7 +97,7 @@ class ScreenTimeoutTileService : TileService() {
             val timeout = overrideTimeout ?: ScreenTimeoutHelper.getCurrentTimeout(this)
             val formatted = ScreenTimeoutHelper.formatTimeout(timeout)
 
-            tile.state = if (ScreenTimeoutHelper.isExtendedTimeout(timeout)) {
+            tile.state = if (ScreenTimeoutHelper.is30mActive(timeout)) {
                 Tile.STATE_ACTIVE
             } else {
                 Tile.STATE_INACTIVE
