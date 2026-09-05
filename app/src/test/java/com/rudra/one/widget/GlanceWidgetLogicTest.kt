@@ -1,0 +1,82 @@
+package com.rudra.one.widget
+
+import com.rudra.one.widget.data.AgendaItem
+import com.rudra.one.widget.data.BatteryHelper
+import com.rudra.one.widget.data.WeatherInfo
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Test
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+class GlanceWidgetLogicTest {
+
+    @Test
+    fun testGlanceSnapshotEquality() {
+        val weather1 = WeatherInfo("25°", 101)
+        val weather2 = WeatherInfo("25°", 101)
+        val weather3 = WeatherInfo("26°", 101)
+
+        val agenda1 = AgendaItem("Birthday", "tomorrow", 0)
+        val agenda2 = AgendaItem("Birthday", "tomorrow", 0)
+
+        val snap1 = GlanceSnapshot("9:48", "Sat, 5 Sept", 61, true, weather1, agenda1)
+        val snap2 = GlanceSnapshot("9:48", "Sat, 5 Sept", 61, true, weather2, agenda2)
+        val snapDiffTime = GlanceSnapshot("9:49", "Sat, 5 Sept", 61, true, weather1, agenda1)
+        val snapDiffWeather = GlanceSnapshot("9:48", "Sat, 5 Sept", 61, true, weather3, agenda1)
+        val snapDiffCharging = GlanceSnapshot("9:48", "Sat, 5 Sept", 61, false, weather1, agenda1)
+
+        // Equal snapshots should match (debounces redundant minute render)
+        assertEquals("Identical snapshots must be equal to avoid redundant renders", snap1, snap2)
+
+        // Any change must produce inequality
+        assertNotEquals("Minute change must trigger new render", snap1, snapDiffTime)
+        assertNotEquals("Weather change must trigger new render", snap1, snapDiffWeather)
+        assertNotEquals("Charge state change must trigger new render", snap1, snapDiffCharging)
+    }
+
+    @Test
+    fun testTimerJitterRoundingAcrossMinuteBoundary() {
+        // Base time: 10:00:00.000
+        val baseMs = 1757066400000L // arbitrary top of minute
+        val timeFmt = SimpleDateFormat("H:mm", Locale.US)
+
+        // Exact top of minute
+        val exactMs = ((baseMs + 500L) / 1000L) * 1000L
+        val expectedMinute = timeFmt.format(Date(exactMs))
+
+        // Timer fires 30ms early (:59.970) due to timer jitter
+        val earlyJitterMs = baseMs - 30L
+        val roundedEarly = ((earlyJitterMs + 500L) / 1000L) * 1000L
+        val formattedEarly = timeFmt.format(Date(roundedEarly))
+        assertEquals("30ms early alarm jitter must round to the target minute", expectedMinute, formattedEarly)
+
+        // Timer fires 80ms early (:59.920)
+        val early80Ms = baseMs - 80L
+        val roundedEarly80 = ((early80Ms + 500L) / 1000L) * 1000L
+        val formattedEarly80 = timeFmt.format(Date(roundedEarly80))
+        assertEquals("80ms early alarm jitter must round to the target minute", expectedMinute, formattedEarly80)
+
+        // Timer fires 40ms late (:00.040)
+        val lateJitterMs = baseMs + 40L
+        val roundedLate = ((lateJitterMs + 500L) / 1000L) * 1000L
+        val formattedLate = timeFmt.format(Date(roundedLate))
+        assertEquals("40ms late trigger must remain on target minute", expectedMinute, formattedLate)
+    }
+
+    @Test
+    fun testBatteryParsingNullIntent() {
+        val info = BatteryHelper.parseBatteryIntent(null)
+        assertEquals(100, info.percentage)
+        assertEquals(false, info.isCharging)
+    }
+
+    @Test
+    fun testAgendaItemCount() {
+        val agendaNone = AgendaItem("Meeting", "today", 0)
+        val agendaExtra = AgendaItem("Meeting", "today", 2)
+        assertEquals(0, agendaNone.additionalCount)
+        assertEquals(2, agendaExtra.additionalCount)
+    }
+}

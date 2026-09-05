@@ -30,7 +30,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        pushFast(context)
+        pushFast(context, force = true)
         scheduleBindRetries(context)
         pushFull(context)
         scheduleMinuteAlarm(context)
@@ -44,8 +44,9 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
     ) {
         super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
         // Niagara often binds via options-changed on first drop, *before* onUpdate.
-        pushFast(context)
+        pushFast(context, force = true)
         pushFull(context)
+        scheduleMinuteAlarm(context)
     }
 
     override fun onEnabled(context: Context) {
@@ -53,7 +54,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         val info = BatteryHelper.getBatteryInfo(context.applicationContext)
         lastBatteryPct = info.percentage
         lastBatteryCharging = info.isCharging
-        pushFast(context)
+        pushFast(context, force = true)
         pushFull(context)
         scheduleMinuteAlarm(context)
     }
@@ -66,8 +67,9 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
     override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
         super.onRestored(context, oldWidgetIds, newWidgetIds)
-        pushFast(context)
+        pushFast(context, force = true)
         pushFull(context)
+        scheduleMinuteAlarm(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
@@ -85,16 +87,25 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 pushFast(context)
                 pushFull(context)
             }
+            ACTION_FORCE_UPDATE -> {
+                scheduleMinuteAlarm(context)
+                pushFast(context)
+                if (!GlanceCache.weatherFresh()) {
+                    val pendingResult = goAsync()
+                    pushFull(context, pendingResult)
+                }
+            }
             Intent.ACTION_USER_PRESENT,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_DATE_CHANGED,
+            Intent.ACTION_LOCALE_CHANGED,
             Intent.ACTION_BOOT_COMPLETED,
-            Intent.ACTION_MY_PACKAGE_REPLACED,
-            ACTION_FORCE_UPDATE -> {
-                pushFast(context)
-                pushFull(context)
+            Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 scheduleMinuteAlarm(context)
+                pushFast(context, force = true)
+                val pendingResult = goAsync()
+                pushFull(context, pendingResult)
             }
         }
         super.onReceive(context, intent)
@@ -109,6 +120,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val mainHandler = Handler(Looper.getMainLooper())
 
+        @Volatile private var lastSnapshot: GlanceSnapshot? = null
         @Volatile private var lastBatteryPct: Int = Int.MIN_VALUE
         @Volatile private var lastBatteryCharging: Boolean? = null
         @Volatile private var lastScreenOnRefreshMs: Long = 0L
@@ -124,12 +136,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
          * Never hits the network. This is what makes plug/unplug and 1% steps match Niagara.
          */
         @JvmStatic
-        fun pushFast(context: Context) {
+        fun pushFast(context: Context, force: Boolean = false) {
             val app = context.applicationContext
             ensureBatteryMonitorRegistered(app)
             val ids = widgetIds(app)
             if (ids.isEmpty()) return
             val snap = currentSnapshot(app)
+            if (!force && snap == lastSnapshot) return
+            lastSnapshot = snap
             val views = GlanceRenderer.build(app, snap)
             val mgr = AppWidgetManager.getInstance(app)
             for (id in ids) {
@@ -147,7 +161,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             appWidgetManager: AppWidgetManager = AppWidgetManager.getInstance(context),
             appWidgetIds: IntArray? = null
         ) {
-            pushFast(context)
+            pushFast(context, force = true)
             pushFull(context)
         }
 
@@ -168,7 +182,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             )
         }
 
-        private fun pushFull(context: Context) {
+        private fun pushFull(context: Context, pendingResult: BroadcastReceiver.PendingResult? = null) {
             val app = context.applicationContext
             ensureBatteryMonitorRegistered(app)
             fullJob?.cancel()
@@ -182,6 +196,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 } catch (e: Exception) {
                     e.printStackTrace()
                     mainHandler.post { pushFast(app) }
+                } finally {
+                    try {
+                        pendingResult?.finish()
+                    } catch (_: Exception) {
+                    }
                 }
             }
         }
@@ -191,7 +210,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             val token = ++retryGeneration
             for (delay in longArrayOf(250L, 1_000L, 3_000L)) {
                 mainHandler.postDelayed({
-                    if (token == retryGeneration) pushFast(app)
+                    if (token == retryGeneration) pushFast(app, force = true)
                 }, delay)
             }
         }
@@ -199,19 +218,36 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         fun scheduleMinuteAlarm(context: Context) {
             val app = context.applicationContext
             val am = app.getSystemService(AlarmManager::class.java) ?: return
-            val next = ((System.currentTimeMillis() / 60_000L) + 1L) * 60_000L + 80L
+            val ids = widgetIds(app)
+            if (ids.isEmpty()) {
+                cancelMinuteAlarm(app)
+                return
+            }
+            val now = System.currentTimeMillis()
+            // +100ms offset guarantees crossing into the new minute even with ±50ms timer jitter
+            val next = ((now / 60_000L) + 1L) * 60_000L + 100L
             val pi = minutePendingIntent(app)
+            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                am.canScheduleExactAlarms()
+            } else {
+                true
+            }
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+                if (canExact) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+                    } else {
+                        am.setExact(AlarmManager.RTC_WAKEUP, next, pi)
+                    }
                 } else {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
                 }
-            } catch (_: Exception) {
+            } catch (_: SecurityException) {
                 try {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
                 } catch (_: Exception) {
                 }
+            } catch (_: Exception) {
             }
         }
 
@@ -287,10 +323,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     scheduleMinuteAlarm(appContext)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                    pushFast(appContext, force = true)
+                    scheduleMinuteAlarm(appContext)
                     val now = System.currentTimeMillis()
                     if (now - lastScreenOnRefreshMs > SCREEN_ON_DEBOUNCE_MS) {
                         lastScreenOnRefreshMs = now
-                        pushFast(appContext)
                         pushFull(appContext)
                     }
                 }

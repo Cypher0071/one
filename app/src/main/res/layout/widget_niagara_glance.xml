@@ -1,8 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Niagara Neo = Josefin Sans Light (clock) + Josefin Sans Medium (rows).
-     Custom android:fontFamily is dropped by the widget host, so every glyph is
-     an ImageView bitmap rendered in-process. No vectors / TextClock here:
-     those are the two things Niagara fails to inflate on first bind. -->
+     Widget hosts drop custom fontFamily across processes, so glance text is
+     drawn as Josefin bitmaps (Light clock, Medium rows) for pixel-perfect match. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/glance_root"
     android:layout_width="match_parent"

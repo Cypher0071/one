@@ -9,6 +9,7 @@ import android.graphics.Typeface
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.text.format.DateFormat
+import android.util.TypedValue
 import android.view.View
 import android.widget.RemoteViews
 import androidx.annotation.DrawableRes
@@ -57,9 +58,13 @@ internal object GlanceRenderer {
         batteryPct: Int,
         isCharging: Boolean,
         weather: WeatherInfo,
-        agenda: AgendaItem?
+        agenda: AgendaItem?,
+        nowMs: Long = System.currentTimeMillis()
     ): GlanceSnapshot {
-        val now = Date()
+        // Round to nearest second to guard against sub-second AlarmManager timer jitter
+        // (e.g. alarm firing at :59.980 displaying previous minute)
+        val roundedMs = ((nowMs + 500L) / 1000L) * 1000L
+        val now = Date(roundedMs)
         val timePattern = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
         return GlanceSnapshot(
             time = SimpleDateFormat(timePattern, Locale.getDefault()).format(now),
@@ -73,10 +78,8 @@ internal object GlanceRenderer {
 
     fun build(context: Context, snap: GlanceSnapshot): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_niagara_glance)
-        val clockTf = face(context, R.font.josefin_sans_light) { clockFace }
-            .also { clockFace = it }
-        val rowTf = face(context, R.font.josefin_sans_medium) { rowFace }
-            .also { rowFace = it }
+        val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
+        val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
 
         views.setImageViewBitmap(
             R.id.glance_clock,
@@ -168,13 +171,38 @@ internal object GlanceRenderer {
             flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
         }
 
-    private fun face(context: Context, @FontRes id: Int, cached: () -> Typeface?): Typeface {
-        cached()?.let { return it }
-        return try {
-            ResourcesCompat.getFont(context, id) ?: Typeface.SANS_SERIF
-        } catch (_: Exception) {
-            Typeface.SANS_SERIF
+    fun preloadFonts(context: Context) {
+        val app = context.applicationContext
+        if (clockFace == null) {
+            loadFont(app, R.font.josefin_sans_light)?.let { clockFace = it }
         }
+        if (rowFace == null) {
+            loadFont(app, R.font.josefin_sans_medium)?.let { rowFace = it }
+        }
+    }
+
+    private fun loadFont(context: Context, @FontRes id: Int): Typeface? {
+        return try {
+            ResourcesCompat.getFont(context, id)
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun face(
+        context: Context,
+        @FontRes id: Int,
+        cached: () -> Typeface?,
+        onLoaded: (Typeface) -> Unit
+    ): Typeface {
+        cached()?.let { return it }
+        val loaded = loadFont(context, id)
+        if (loaded != null) {
+            onLoaded(loaded)
+            return loaded
+        }
+        // Do NOT cache fallback Typeface.SANS_SERIF so future renders retry loading the custom font
+        return Typeface.SANS_SERIF
     }
 
     private fun renderText(
@@ -184,11 +212,15 @@ internal object GlanceRenderer {
         typeface: Typeface,
         tracking: Float = 0f
     ): Bitmap {
-        val density = context.resources.displayMetrics.density
+        val px = TypedValue.applyDimension(
+            TypedValue.COMPLEX_UNIT_SP,
+            sp,
+            context.resources.displayMetrics
+        )
         val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
             this.typeface = typeface
             this.color = TEXT_COLOR
-            this.textSize = sp * density
+            this.textSize = px
             this.letterSpacing = tracking
             this.isFilterBitmap = true
             this.isDither = true
@@ -210,8 +242,14 @@ internal object GlanceRenderer {
         val density = context.resources.displayMetrics.density
         val w = (widthDp * density).toInt().coerceAtLeast(1)
         val h = (heightDp * density).toInt().coerceAtLeast(1)
-        val drawable = ContextCompat.getDrawable(context, res)?.mutate()
-            ?: return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        if (res == 0) {
+            return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        }
+        val drawable = try {
+            ContextCompat.getDrawable(context, res)?.mutate()
+        } catch (_: Exception) {
+            null
+        } ?: return Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
         return drawable.toBitmap(w, h, Bitmap.Config.ARGB_8888)
     }
 }
