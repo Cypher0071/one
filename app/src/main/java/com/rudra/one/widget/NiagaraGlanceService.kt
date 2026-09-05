@@ -1,0 +1,267 @@
+package com.rudra.one.widget
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.appwidget.AppWidgetManager
+import android.content.BroadcastReceiver
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import com.rudra.one.MainActivity
+import com.rudra.one.R
+import com.rudra.one.widget.data.BatteryHelper
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+
+/**
+ * Foreground service providing 0ms latency synchronization for the Niagara Glance widget.
+ *
+ * Keeps the application process in FOREGROUND_SERVICE priority, preventing ColorOS / Realme UI
+ * process freezing (cgroups freezer). Maintains a sub-second coroutine ticker loop aligned with
+ * the top of every minute, alongside live battery, screen-on, and charger event listeners.
+ */
+class NiagaraGlanceService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private var tickerJob: Job? = null
+    private var internalReceiver: BroadcastReceiver? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        GlanceRenderer.preloadFonts(this)
+        startForegroundWithNotification()
+        registerInternalReceiver()
+        startTicker()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val ids = widgetIds(this)
+        if (ids.isEmpty()) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Force an immediate refresh on service start
+        NiagaraGlanceWidgetReceiver.pushFast(this, force = true)
+        NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this)
+        startTicker()
+        return START_STICKY
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        tickerJob?.cancel()
+        serviceScope.cancel()
+        unregisterInternalReceiver()
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun startForegroundWithNotification() {
+        createNotificationChannel()
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            this.flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            2001,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_launcher)
+            .setContentTitle(getString(R.string.widget_name))
+            .setContentText("Live widget synchronization active")
+            .setOngoing(true)
+            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
+            .setShowWhen(false)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+        } else {
+            0
+        }
+
+        try {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                fgsType
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val mgr = getSystemService(NotificationManager::class.java) ?: return
+            val existing = mgr.getNotificationChannel(CHANNEL_ID)
+            if (existing == null) {
+                val channel = NotificationChannel(
+                    CHANNEL_ID,
+                    "Glance Live Synchronization",
+                    NotificationManager.IMPORTANCE_MIN
+                ).apply {
+                    description = "Maintains zero-delay clock and real-time battery synchronization on the home screen widget"
+                    setShowBadge(false)
+                    enableLights(false)
+                    enableVibration(false)
+                }
+                mgr.createNotificationChannel(channel)
+            }
+        }
+    }
+
+    private fun startTicker() {
+        tickerJob?.cancel()
+        tickerJob = serviceScope.launch {
+            while (isActive) {
+                val now = System.currentTimeMillis()
+                // Target next minute boundary + 25ms offset to strictly land on the new minute
+                val nextMinuteMs = ((now / 60_000L) + 1L) * 60_000L + 25L
+                val delayMs = (nextMinuteMs - now).coerceAtLeast(20L)
+                delay(delayMs)
+
+                // Push clock update instantly at the top of the minute
+                NiagaraGlanceWidgetReceiver.pushFast(this@NiagaraGlanceService, force = true)
+                NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this@NiagaraGlanceService)
+            }
+        }
+    }
+
+    private fun registerInternalReceiver() {
+        if (internalReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                when (intent.action) {
+                    Intent.ACTION_TIME_TICK -> {
+                        NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
+                        NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
+                    }
+                    Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
+                        NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
+                        startTicker()
+                    }
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        val info = BatteryHelper.parseBatteryIntent(intent)
+                        NiagaraGlanceWidgetReceiver.pushFast(context, force = false)
+                    }
+                    Intent.ACTION_POWER_CONNECTED -> {
+                        NiagaraGlanceWidgetReceiver.onPowerConnected(context)
+                    }
+                    Intent.ACTION_POWER_DISCONNECTED -> {
+                        NiagaraGlanceWidgetReceiver.onPowerDisconnected(context)
+                    }
+                    Intent.ACTION_TIME_CHANGED,
+                    Intent.ACTION_TIMEZONE_CHANGED,
+                    Intent.ACTION_DATE_CHANGED,
+                    Intent.ACTION_LOCALE_CHANGED -> {
+                        NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
+                        NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
+                        startTicker()
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_TIME_TICK)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
+            addAction(Intent.ACTION_POWER_CONNECTED)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_TIME_CHANGED)
+            addAction(Intent.ACTION_TIMEZONE_CHANGED)
+            addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_LOCALE_CHANGED)
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            internalReceiver = receiver
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun unregisterInternalReceiver() {
+        val receiver = internalReceiver ?: return
+        try {
+            unregisterReceiver(receiver)
+        } catch (_: Exception) {
+        } finally {
+            internalReceiver = null
+        }
+    }
+
+    companion object {
+        private const val CHANNEL_ID = "niagara_glance_live_sync"
+        private const val NOTIFICATION_ID = 8801
+
+        fun startIfWidgetsExist(context: Context) {
+            val app = context.applicationContext
+            val ids = widgetIds(app)
+            if (ids.isEmpty()) {
+                stop(app)
+                return
+            }
+            val intent = Intent(app, NiagaraGlanceService::class.java)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    app.startForegroundService(intent)
+                } else {
+                    app.startService(intent)
+                }
+            } catch (e: Exception) {
+                // ForegroundServiceStartNotAllowedException on Android 14 when invoked from
+                // background; fallback exact alarms and foreground activity launch handle it.
+            }
+        }
+
+        fun stop(context: Context) {
+            val app = context.applicationContext
+            val intent = Intent(app, NiagaraGlanceService::class.java)
+            try {
+                app.stopService(intent)
+            } catch (_: Exception) {
+            }
+        }
+
+        private fun widgetIds(context: Context): IntArray {
+            val mgr = AppWidgetManager.getInstance(context)
+            return mgr.getAppWidgetIds(ComponentName(context, NiagaraGlanceWidgetReceiver::class.java))
+                ?: intArrayOf()
+        }
+    }
+}

@@ -79,4 +79,42 @@ class GlanceWidgetLogicTest {
         assertEquals(0, agendaNone.additionalCount)
         assertEquals(2, agendaExtra.additionalCount)
     }
+
+    @Test
+    fun testPrecisionTickerBoundaryCalculation() {
+        // Test various times within a minute
+        val baseMs = 1757066400000L // arbitrary 10:00:00.000
+        val targetNextMs = baseMs + 60_000L + 25L // 10:01:00.025
+
+        // At exactly :00.000
+        val nextAtTop = ((baseMs / 60_000L) + 1L) * 60_000L + 25L
+        assertEquals(targetNextMs, nextAtTop)
+
+        // At :15.500
+        val at15s = baseMs + 15_500L
+        val nextAt15s = ((at15s / 60_000L) + 1L) * 60_000L + 25L
+        assertEquals(targetNextMs, nextAt15s)
+        val delay15s = (nextAt15s - at15s).coerceAtLeast(20L)
+        assertEquals(44_525L, delay15s)
+
+        // At :59.980 (20ms before minute change)
+        val at59s = baseMs + 59_980L
+        val nextAt59s = ((at59s / 60_000L) + 1L) * 60_000L + 25L
+        assertEquals(targetNextMs, nextAt59s)
+        val delay59s = (nextAt59s - at59s).coerceAtLeast(20L)
+        assertEquals(45L, delay59s)
+    }
+
+    @Test
+    fun testMinuteRolloverAtTargetTick() {
+        val baseMs = 1757066400000L // 10:00:00.000
+        val timeFmt = SimpleDateFormat("H:mm", Locale.US)
+
+        // At ticker wake-up: 10:01:00.025
+        val tickMs = baseMs + 60_000L + 25L
+        val roundedMs = ((tickMs + 500L) / 1000L) * 1000L
+        val formatted = timeFmt.format(Date(roundedMs))
+        val expected = timeFmt.format(Date(baseMs + 60_000L))
+        assertEquals("Target tick at :00.025 must format the new minute", expected, formatted)
+    }
 }

@@ -34,6 +34,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         scheduleBindRetries(context)
         pushFull(context)
         scheduleMinuteAlarm(context)
+        NiagaraGlanceService.startIfWidgetsExist(context)
     }
 
     override fun onAppWidgetOptionsChanged(
@@ -47,6 +48,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         pushFast(context, force = true)
         pushFull(context)
         scheduleMinuteAlarm(context)
+        NiagaraGlanceService.startIfWidgetsExist(context)
     }
 
     override fun onEnabled(context: Context) {
@@ -57,12 +59,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         pushFast(context, force = true)
         pushFull(context)
         scheduleMinuteAlarm(context)
+        NiagaraGlanceService.startIfWidgetsExist(context)
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
         unregisterBatteryMonitor(context)
         cancelMinuteAlarm(context)
+        NiagaraGlanceService.stop(context)
     }
 
     override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
@@ -70,26 +74,22 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         pushFast(context, force = true)
         pushFull(context)
         scheduleMinuteAlarm(context)
+        NiagaraGlanceService.startIfWidgetsExist(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         when (action) {
             Intent.ACTION_POWER_CONNECTED -> {
-                // Force the bolt on immediately. The sticky BATTERY_CHANGED extras
-                // can lag 1-2s on ColorOS, which is why the bolt used to trail Niagara.
-                chargingOverride = true
-                pushFast(context)
-                pushFull(context)
+                onPowerConnected(context)
             }
             Intent.ACTION_POWER_DISCONNECTED -> {
-                chargingOverride = false
-                pushFast(context)
-                pushFull(context)
+                onPowerDisconnected(context)
             }
             ACTION_FORCE_UPDATE -> {
                 scheduleMinuteAlarm(context)
-                pushFast(context)
+                pushFast(context, force = true)
+                NiagaraGlanceService.startIfWidgetsExist(context)
                 if (!GlanceCache.weatherFresh()) {
                     val pendingResult = goAsync()
                     pushFull(context, pendingResult)
@@ -104,6 +104,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
                 scheduleMinuteAlarm(context)
                 pushFast(context, force = true)
+                NiagaraGlanceService.startIfWidgetsExist(context)
                 val pendingResult = goAsync()
                 pushFull(context, pendingResult)
             }
@@ -215,6 +216,18 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             }
         }
 
+        fun onPowerConnected(context: Context) {
+            chargingOverride = true
+            pushFast(context, force = true)
+            pushFull(context)
+        }
+
+        fun onPowerDisconnected(context: Context) {
+            chargingOverride = false
+            pushFast(context, force = true)
+            pushFull(context)
+        }
+
         fun scheduleMinuteAlarm(context: Context) {
             val app = context.applicationContext
             val am = app.getSystemService(AlarmManager::class.java) ?: return
@@ -224,23 +237,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 return
             }
             val now = System.currentTimeMillis()
-            // +100ms offset guarantees crossing into the new minute even with ±50ms timer jitter
-            val next = ((now / 60_000L) + 1L) * 60_000L + 100L
+            // +50ms offset guarantees crossing into the new minute
+            val next = ((now / 60_000L) + 1L) * 60_000L + 50L
             val pi = minutePendingIntent(app)
-            val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                am.canScheduleExactAlarms()
-            } else {
-                true
-            }
             try {
-                if (canExact) {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
-                    } else {
-                        am.setExact(AlarmManager.RTC_WAKEUP, next, pi)
-                    }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
                 } else {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+                    am.setExact(AlarmManager.RTC_WAKEUP, next, pi)
                 }
             } catch (_: SecurityException) {
                 try {
@@ -313,13 +317,13 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     if (info.percentage != lastBatteryPct || charging != lastBatteryCharging) {
                         lastBatteryPct = info.percentage
                         lastBatteryCharging = charging
-                        pushFast(appContext)
+                        pushFast(appContext, force = true)
                     } else if (chargingOverride != null && info.isCharging == chargingOverride) {
                         chargingOverride = null
                     }
                 }
                 Intent.ACTION_TIME_TICK -> {
-                    pushFast(appContext)
+                    pushFast(appContext, force = true)
                     scheduleMinuteAlarm(appContext)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {

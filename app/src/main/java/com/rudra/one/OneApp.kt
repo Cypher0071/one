@@ -2,6 +2,7 @@ package com.rudra.one
 
 import android.app.Application
 import com.rudra.one.widget.GlanceRenderer
+import com.rudra.one.widget.NiagaraGlanceService
 import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
 
 class OneApp : Application() {
@@ -9,7 +10,8 @@ class OneApp : Application() {
         super.onCreate()
         GlanceRenderer.preloadFonts(this)
         NiagaraGlanceWidgetReceiver.ensureMonitor(this)
-        NiagaraGlanceWidgetReceiver.pushFast(this)
+        NiagaraGlanceWidgetReceiver.pushFast(this, force = true)
         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this)
+        NiagaraGlanceService.startIfWidgetsExist(this)
     }
 }

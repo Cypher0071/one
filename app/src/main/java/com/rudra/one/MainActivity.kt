@@ -38,7 +38,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import android.os.Build
+import android.os.PowerManager
+import android.provider.Settings
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.core.content.ContextCompat
+import com.rudra.one.widget.NiagaraGlanceService
 import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
 
 // Work Sans renders normally inside the app (custom fonts are only blocked in
@@ -51,12 +60,17 @@ private val WorkSans = FontFamily(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Refresh the glance widget on app launch so newly granted
-        // calendar/location permissions reflect immediately.
+        NiagaraGlanceService.startIfWidgetsExist(this)
         NiagaraGlanceWidgetReceiver.updateAllWidgets(this)
         setContent {
             OneAppScreen()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        NiagaraGlanceService.startIfWidgetsExist(this)
+        NiagaraGlanceWidgetReceiver.pushFast(this, force = true)
     }
 }
 
@@ -79,6 +93,37 @@ fun OneAppScreen() {
                 Manifest.permission.ACCESS_COARSE_LOCATION
             ) == PackageManager.PERMISSION_GRANTED
         )
+    }
+
+    var isBatteryOptimizedIgnored by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
+            } else {
+                true
+            }
+        )
+    }
+
+    var hasNotificationPermission by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        )
+    }
+
+    val notificationLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { isGranted ->
+        hasNotificationPermission = isGranted
+        NiagaraGlanceService.startIfWidgetsExist(context)
     }
 
     val calendarLauncher = rememberLauncherForActivityResult(
@@ -104,6 +149,7 @@ fun OneAppScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.Top,
             horizontalAlignment = Alignment.Start
@@ -126,6 +172,31 @@ fun OneAppScreen() {
                 modifier = Modifier.padding(top = 4.dp, bottom = 28.dp)
             )
 
+            // Zero-Lag Background Execution Card
+            PermissionCard(
+                title = "Zero-Lag Clock & Sync",
+                description = "ColorOS throttles background apps. Allow unrestricted background activity so your clock ticks at 00s with zero delay.",
+                isGranted = isBatteryOptimizedIgnored,
+                onGrantClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                            try {
+                                context.startActivity(fallback)
+                            } catch (_: Exception) {
+                            }
+                        }
+                    }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
+
             // Calendar Permission Card
             PermissionCard(
                 title = "Calendar Access",
@@ -147,6 +218,18 @@ fun OneAppScreen() {
                     locationLauncher.launch(Manifest.permission.ACCESS_COARSE_LOCATION)
                 }
             )
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !hasNotificationPermission) {
+                Spacer(modifier = Modifier.height(16.dp))
+                PermissionCard(
+                    title = "Foreground Sync Notification",
+                    description = "Required on Android 13+ to maintain real-time background widget updates.",
+                    isGranted = hasNotificationPermission,
+                    onGrantClick = {
+                        notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                )
+            }
 
             Spacer(modifier = Modifier.height(28.dp))
 
