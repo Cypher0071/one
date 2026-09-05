@@ -23,8 +23,8 @@
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="5.1dp"
-        android:layout_marginTop="8dp"
+        android:layout_marginStart="6.1dp"
+        android:layout_marginTop="2dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -40,7 +40,7 @@
             android:id="@+id/glance_battery_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="11.67dp"
+            android:layout_marginStart="9dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -48,7 +48,7 @@
                 android:id="@+id/glance_battery_bolt"
                 android:layout_width="11dp"
                 android:layout_height="16.34dp"
-                android:layout_marginEnd="5.67dp"
+                android:layout_marginEnd="5dp"
                 android:adjustViewBounds="true"
                 android:contentDescription="@null"
                 android:scaleType="fitCenter"
@@ -67,7 +67,7 @@
             android:id="@+id/glance_weather_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="12.62dp"
+            android:layout_marginStart="14.6dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
@@ -75,7 +75,7 @@
                 android:id="@+id/glance_weather_icon"
                 android:layout_width="16dp"
                 android:layout_height="16dp"
-                android:layout_marginEnd="6.57dp"
+                android:layout_marginEnd="6.24dp"
                 android:adjustViewBounds="true"
                 android:contentDescription="@null"
                 android:scaleType="fitCenter" />
@@ -94,8 +94,8 @@
         android:id="@+id/glance_agenda"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="5.1dp"
-        android:layout_marginTop="4dp"
+        android:layout_marginStart="6.1dp"
+        android:layout_marginTop="14dp"
         android:adjustViewBounds="true"
         android:contentDescription="@null"
         android:scaleType="fitStart"
