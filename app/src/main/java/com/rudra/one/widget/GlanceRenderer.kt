@@ -1,11 +1,16 @@
 package com.rudra.one.widget
 
+import android.app.ActivityOptions
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Typeface
+import android.os.Build
 import android.provider.AlarmClock
 import android.provider.CalendarContract
 import android.text.format.DateFormat
@@ -199,42 +204,217 @@ internal object GlanceRenderer {
     }
 
     private fun bindClicks(context: Context, views: RemoteViews) {
-        val alarm = PendingIntent.getActivity(
-            context,
-            1001,
-            IntentAlarm(),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        // Clock -> the phone's Clock app. Realme UI / ColorOS Clock
+        // (com.coloros.alarmclock) does not handle SHOW_ALARMS, and an implicit
+        // AlarmClock PendingIntent is dropped by the launcher. Other widgets
+        // work because they fire an explicit MAIN/LAUNCHER component.
+        views.setOnClickPendingIntent(
+            R.id.glance_clock,
+            activityPendingIntent(context, 1001, IntentClock(context))
         )
-        views.setOnClickPendingIntent(R.id.glance_clock, alarm)
 
+        // Date / agenda -> Calendar app at the current date. Documented pattern:
+        // ACTION_VIEW on content://com.android.calendar/time/<millis> (Calendar Provider guide).
+        // A bare ACTION_VIEW on CONTENT_URI has no registered handler, so the time path is required.
+        // millis is baked at build time; the widget rebuilds every minute tick, so it stays fresh.
         val calendar = PendingIntent.getActivity(
             context,
             1002,
-            android.content.Intent(android.content.Intent.ACTION_VIEW).apply {
-                data = CalendarContract.CONTENT_URI
-                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
-            },
+            IntentCalendar(),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         views.setOnClickPendingIntent(R.id.glance_date, calendar)
         views.setOnClickPendingIntent(R.id.glance_agenda, calendar)
-        views.setOnClickPendingIntent(R.id.glance_weather_container, calendar)
 
+        // Battery -> power-usage settings. Documented: ACTION_POWER_USAGE_SUMMARY. Unchanged.
         val battery = PendingIntent.getActivity(
             context,
             1003,
-            android.content.Intent(android.content.Intent.ACTION_POWER_USAGE_SUMMARY).apply {
-                flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+            Intent(Intent.ACTION_POWER_USAGE_SUMMARY).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         views.setOnClickPendingIntent(R.id.glance_battery_container, battery)
+
+        // Weather -> OEM weather app via the same explicit-launch path as clock.
+        views.setOnClickPendingIntent(
+            R.id.glance_weather_container,
+            activityPendingIntent(context, 1004, IntentWeather(context))
+        )
     }
 
-    private fun IntentAlarm(): android.content.Intent =
-        android.content.Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
-            flags = android.content.Intent.FLAG_ACTIVITY_NEW_TASK
+    // Realme UI 7 Clock is ColorOS Clock. Keep it first; the rest are fallbacks.
+    private val CLOCK_PACKAGES = arrayOf(
+        "com.coloros.alarmclock",
+        "com.oplus.alarmclock",
+        "com.oppo.alarmclock",
+        "com.oneplus.deskclock",
+        "net.oneplus.deskclock",
+        "com.google.android.deskclock",
+        "com.android.deskclock",
+        "com.sec.android.app.clockpackage",
+        "com.huawei.deskclock",
+        "com.android.BBKClock",
+        "com.vivo.deskclock",
+        "com.miui.clock",
+        "com.asus.deskclock",
+        "com.sonyericsson.organizer",
+        "com.htc.android.worldclock"
+    )
+
+    private val WEATHER_PACKAGES = arrayOf(
+        "com.coloros.weather2",
+        "com.oplus.weather",
+        "com.oppo.weather",
+        "com.coloros.weather",
+        "com.google.android.apps.weather",
+        "com.huawei.android.totemweather",
+        "com.miui.weather2",
+        "com.sec.android.daemonapp",
+        "com.samsung.android.weather"
+    )
+
+    private fun IntentClock(context: Context): Intent {
+        val pm = context.packageManager
+        // Launch the Clock app itself (MAIN/LAUNCHER). Realme UI 7 ships
+        // com.coloros.alarmclock, which does not handle SHOW_ALARMS.
+        for (pkg in CLOCK_PACKAGES) {
+            launchPackage(pm, pkg)?.let { return it }
         }
+        pinExplicit(context, Intent(AlarmClock.ACTION_SHOW_ALARMS))?.let { return it }
+        // SET_ALARM is only used to discover the clock package. Firing it would
+        // open the create-alarm sheet (and often requires SET_ALARM permission).
+        resolvePackage(context, Intent(AlarmClock.ACTION_SET_ALARM))?.let { pkg ->
+            launchPackage(pm, pkg)?.let { return it }
+        }
+        scanLauncher(pm, ::isClockPackage)?.let { return it }
+        return Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+    }
+
+    private fun IntentCalendar(): Intent {
+        val builder = CalendarContract.CONTENT_URI.buildUpon().appendPath("time")
+        android.content.ContentUris.appendId(builder, System.currentTimeMillis())
+        return Intent(Intent.ACTION_VIEW).apply {
+            data = builder.build()
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+    }
+
+    private fun IntentWeather(context: Context): Intent {
+        val pm = context.packageManager
+        for (pkg in WEATHER_PACKAGES) {
+            launchPackage(pm, pkg)?.let { return it }
+        }
+        pinExplicit(
+            context,
+            Intent.makeMainSelectorActivity(Intent.ACTION_MAIN, Intent.CATEGORY_APP_WEATHER)
+        )?.let { return it }
+        pinExplicit(
+            context,
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_APP_WEATHER)
+        )?.let { return it }
+        scanLauncher(pm, ::isWeatherPackage)?.let { return it }
+        return Intent.makeMainSelectorActivity(
+            Intent.ACTION_MAIN,
+            Intent.CATEGORY_APP_WEATHER
+        ).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+    }
+
+    private fun activityPendingIntent(context: Context, requestCode: Int, intent: Intent): PendingIntent {
+        val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        if (Build.VERSION.SDK_INT >= 34) {
+            val options = ActivityOptions.makeBasic()
+            if (Build.VERSION.SDK_INT >= 35) {
+                options.pendingIntentCreatorBackgroundActivityStartMode =
+                    ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
+            }
+            return PendingIntent.getActivity(context, requestCode, intent, flags, options.toBundle())
+        }
+        return PendingIntent.getActivity(context, requestCode, intent, flags)
+    }
+
+    private fun launchPackage(pm: PackageManager, pkg: String): Intent? {
+        return try {
+            pm.getLaunchIntentForPackage(pkg)?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun pinExplicit(context: Context, intent: Intent): Intent? {
+        val info = resolve(context, intent)?.activityInfo ?: return null
+        if (info.packageName == "android" || info.name.contains("ResolverActivity")) return null
+        return Intent(intent.action).apply {
+            component = ComponentName(info.packageName, info.name)
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK
+        }
+    }
+
+    private fun resolvePackage(context: Context, intent: Intent): String? {
+        val info = resolve(context, intent)?.activityInfo ?: return null
+        if (info.packageName == "android" || info.name.contains("ResolverActivity")) return null
+        return info.packageName
+    }
+
+    private fun resolve(context: Context, intent: Intent): android.content.pm.ResolveInfo? {
+        return try {
+            val pm = context.packageManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.resolveActivity(
+                    intent,
+                    PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong())
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
+            }
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun scanLauncher(pm: PackageManager, match: (String) -> Boolean): Intent? {
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(launcher, PackageManager.ResolveInfoFlags.of(0))
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(launcher, 0)
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        for (info in apps) {
+            val pkg = info.activityInfo?.packageName ?: continue
+            if (!match(pkg)) continue
+            return launchPackage(pm, pkg)
+        }
+        return null
+    }
+
+    private fun isClockPackage(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        if (p.contains("widget") || p.contains("watchface") || p.contains("screensaver")) return false
+        return p.contains("alarmclock") ||
+            p.contains("deskclock") ||
+            p.contains("clockpackage") ||
+            p.endsWith(".clock") ||
+            p.endsWith(".alarm")
+    }
+
+    private fun isWeatherPackage(pkg: String): Boolean {
+        val p = pkg.lowercase()
+        if (p.contains("widget") || p.contains("overlay")) return false
+        return p.contains("weather")
+    }
 
     fun preloadFonts(context: Context) {
         val app = context.applicationContext
