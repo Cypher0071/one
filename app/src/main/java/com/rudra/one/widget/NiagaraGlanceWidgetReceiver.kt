@@ -17,6 +17,7 @@ import com.rudra.one.R
 import com.rudra.one.widget.data.BatteryHelper
 import com.rudra.one.widget.data.CalendarHelper
 import com.rudra.one.widget.data.WeatherHelper
+import com.rudra.one.widget.data.WeatherInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -74,7 +75,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
     companion object {
         const val ACTION_FORCE_UPDATE = "com.rudra.one.widget.ACTION_FORCE_UPDATE"
 
-        private const val SCREEN_ON_DEBOUNCE_MS = 30_000L
+        private const val SCREEN_ON_DEBOUNCE_MS = 10_000L
+
+        // Weather is cached briefly so charge-state changes (plug/unplug, 1% steps) push
+        // in ~100ms instead of hanging behind a network fetch (up to 8s of timeouts).
+        // Previously the bolt stayed visible after unplugging until the slow path finished.
+        private const val WEATHER_TTL_MS = 10 * 60 * 1000L
+        @Volatile private var lastWeather: WeatherInfo? = null
+        @Volatile private var lastWeatherMs: Long = 0L
 
         @Volatile private var lastBatteryPct: Int = Int.MIN_VALUE
         @Volatile private var lastBatteryCharging: Boolean? = null
@@ -179,7 +187,18 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     lastBatteryCharging = batteryInfo.isCharging
 
                     val agendaItem = CalendarHelper.getNextEvent(context)
-                    val weatherInfo = WeatherHelper.fetchWeather(context)
+                    val nowMs = System.currentTimeMillis()
+                    val weatherInfo = run {
+                        val cached = lastWeather
+                        if (cached != null && nowMs - lastWeatherMs < WEATHER_TTL_MS) {
+                            cached
+                        } else {
+                            WeatherHelper.fetchWeather(context).also {
+                                lastWeather = it
+                                lastWeatherMs = nowMs
+                            }
+                        }
+                    }
 
                     val dateFormat = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
                     val dateString = dateFormat.format(Date())

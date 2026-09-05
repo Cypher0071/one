@@ -33,11 +33,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
+
+// Work Sans renders normally inside the app (custom fonts are only blocked in
+// widget RemoteViews, not in-app). Used for the setup UI headers.
+private val WorkSans = FontFamily(
+    Font(R.font.work_sans_regular, FontWeight.Normal),
+    Font(R.font.work_sans_semibold, FontWeight.SemiBold)
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -105,12 +114,14 @@ fun OneAppScreen() {
                 text = "One",
                 fontSize = 38.sp,
                 fontWeight = FontWeight.Bold,
+                fontFamily = WorkSans,
                 color = Color.White
             )
 
             Text(
                 text = "Personal Super-App & Niagara Glance Widget",
                 fontSize = 15.sp,
+                fontFamily = WorkSans,
                 color = Color(0xFF9E9E9E),
                 modifier = Modifier.padding(top = 4.dp, bottom = 28.dp)
             )
@@ -148,6 +159,7 @@ fun OneAppScreen() {
                     Text(
                         text = "How to Stack in Niagara Launcher:",
                         fontWeight = FontWeight.SemiBold,
+                        fontFamily = WorkSans,
                         color = Color.White,
                         fontSize = 16.sp
                     )
@@ -185,6 +197,7 @@ fun PermissionCard(
                 Text(
                     text = title,
                     fontWeight = FontWeight.SemiBold,
+                    fontFamily = WorkSans,
                     color = Color.White,
                     fontSize = 17.sp
                 )
