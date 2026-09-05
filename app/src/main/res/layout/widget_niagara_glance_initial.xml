@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Host-safe first-bind layout: no TextClock, no vectors, no @font.
+     Niagara inflates this immediately on drop. The real RemoteViews (bitmaps)
+     replace it from onUpdate / onAppWidgetOptionsChanged. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingStart="36dp"
+    android:paddingTop="8dp"
+    android:paddingEnd="16dp"
+    android:paddingBottom="8dp">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:includeFontPadding="false"
+        android:text=" "
+        android:textColor="#FFFFFF"
+        android:textSize="50sp" />
+</LinearLayout>

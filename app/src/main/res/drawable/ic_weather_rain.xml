@@ -1,16 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="18dp"
-    android:height="18dp"
+    android:width="16dp"
+    android:height="16dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Native Niagara rain glyph: 3-droplet cluster (small drop top, two larger below). -->
+    <!-- Native Niagara rain: two teardrops, smaller upper-left, larger lower-right. -->
     <path
-        android:pathData="M12.4,3.3 C12.4,3.3 10.1,6.3 10.1,8.1 C10.1,9.4 11.1,10.4 12.4,10.4 C13.6,10.4 14.6,9.4 14.6,8.1 C14.6,6.3 12.4,3.3 12.4,3.3 Z"
-        android:fillColor="#8FE3FF" />
+        android:fillColor="#7ED0FF"
+        android:pathData="M8.2,2.8 C8.2,2.8 5.2,6.8 5.2,9.1 C5.2,10.8 6.5,12.1 8.2,12.1 C9.9,12.1 11.2,10.8 11.2,9.1 C11.2,6.8 8.2,2.8 8.2,2.8 Z" />
     <path
-        android:pathData="M7.5,12 C7.5,12 4.5,16 4.5,18.5 C4.5,20.2 5.8,21.5 7.5,21.5 C9.2,21.5 10.5,20.2 10.5,18.5 C10.5,16 7.5,12 7.5,12 Z"
-        android:fillColor="#8FE3FF" />
-    <path
-        android:pathData="M16.7,11.8 C16.7,11.8 13.4,16.2 13.4,18.9 C13.4,20.7 14.9,22.3 16.7,22.3 C18.5,22.3 20,20.7 20,18.9 C20,16.2 16.7,11.8 16.7,11.8 Z"
-        android:fillColor="#8FE3FF" />
+        android:fillColor="#7ED0FF"
+        android:pathData="M16.2,9.2 C16.2,9.2 12.2,14.6 12.2,17.6 C12.2,19.8 14,21.6 16.2,21.6 C18.4,21.6 20.2,19.8 20.2,17.6 C20.2,14.6 16.2,9.2 16.2,9.2 Z" />
 </vector>

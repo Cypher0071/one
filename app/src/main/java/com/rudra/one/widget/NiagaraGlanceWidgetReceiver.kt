@@ -1,5 +1,6 @@
 package com.rudra.one.widget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
@@ -9,21 +10,17 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.os.Build
-import android.provider.AlarmClock
-import android.provider.CalendarContract
-import android.view.View
-import android.widget.RemoteViews
-import com.rudra.one.R
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import com.rudra.one.widget.data.BatteryHelper
 import com.rudra.one.widget.data.CalendarHelper
 import com.rudra.one.widget.data.WeatherHelper
-import com.rudra.one.widget.data.WeatherInfo
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
@@ -33,32 +30,61 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         appWidgetIds: IntArray
     ) {
         super.onUpdate(context, appWidgetManager, appWidgetIds)
-        ensureBatteryMonitorRegistered(context)
-        updateAllWidgets(context, appWidgetManager, appWidgetIds)
+        pushFast(context)
+        scheduleBindRetries(context)
+        pushFull(context)
+        scheduleMinuteAlarm(context)
+    }
+
+    override fun onAppWidgetOptionsChanged(
+        context: Context,
+        appWidgetManager: AppWidgetManager,
+        appWidgetId: Int,
+        newOptions: Bundle
+    ) {
+        super.onAppWidgetOptionsChanged(context, appWidgetManager, appWidgetId, newOptions)
+        // Niagara often binds via options-changed on first drop, *before* onUpdate.
+        pushFast(context)
+        pushFull(context)
     }
 
     override fun onEnabled(context: Context) {
         super.onEnabled(context)
-        ensureBatteryMonitorRegistered(context)
-        // Prime the change cache so the first BATTERY_CHANGED delta is computed correctly.
         val info = BatteryHelper.getBatteryInfo(context.applicationContext)
         lastBatteryPct = info.percentage
         lastBatteryCharging = info.isCharging
+        pushFast(context)
+        pushFull(context)
+        scheduleMinuteAlarm(context)
     }
 
     override fun onDisabled(context: Context) {
         super.onDisabled(context)
         unregisterBatteryMonitor(context)
+        cancelMinuteAlarm(context)
+    }
+
+    override fun onRestored(context: Context, oldWidgetIds: IntArray, newWidgetIds: IntArray) {
+        super.onRestored(context, oldWidgetIds, newWidgetIds)
+        pushFast(context)
+        pushFull(context)
     }
 
     override fun onReceive(context: Context, intent: Intent) {
-        super.onReceive(context, intent)
-        // NOTE: ACTION_BATTERY_CHANGED / ACTION_SCREEN_ON can never arrive here (they are
-        // not manifest-deliverable); they are handled by the runtime monitor registered in
-        // ensureBatteryMonitorRegistered(), which forwards to onBatteryMonitorEvent().
-        when (intent.action) {
-            Intent.ACTION_POWER_CONNECTED,
-            Intent.ACTION_POWER_DISCONNECTED,
+        val action = intent.action
+        when (action) {
+            Intent.ACTION_POWER_CONNECTED -> {
+                // Force the bolt on immediately. The sticky BATTERY_CHANGED extras
+                // can lag 1-2s on ColorOS, which is why the bolt used to trail Niagara.
+                chargingOverride = true
+                pushFast(context)
+                pushFull(context)
+            }
+            Intent.ACTION_POWER_DISCONNECTED -> {
+                chargingOverride = false
+                pushFast(context)
+                pushFull(context)
+            }
             Intent.ACTION_USER_PRESENT,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
@@ -66,46 +92,156 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
             ACTION_FORCE_UPDATE -> {
-                ensureBatteryMonitorRegistered(context)
-                refreshAll(context)
+                pushFast(context)
+                pushFull(context)
+                scheduleMinuteAlarm(context)
             }
         }
+        super.onReceive(context, intent)
     }
 
     companion object {
         const val ACTION_FORCE_UPDATE = "com.rudra.one.widget.ACTION_FORCE_UPDATE"
 
         private const val SCREEN_ON_DEBOUNCE_MS = 10_000L
+        private const val MINUTE_ALARM_REQUEST = 4401
 
-        // Weather is cached briefly so charge-state changes (plug/unplug, 1% steps) push
-        // in ~100ms instead of hanging behind a network fetch (up to 8s of timeouts).
-        // Previously the bolt stayed visible after unplugging until the slow path finished.
-        private const val WEATHER_TTL_MS = 10 * 60 * 1000L
-        @Volatile private var lastWeather: WeatherInfo? = null
-        @Volatile private var lastWeatherMs: Long = 0L
+        private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        private val mainHandler = Handler(Looper.getMainLooper())
 
         @Volatile private var lastBatteryPct: Int = Int.MIN_VALUE
         @Volatile private var lastBatteryCharging: Boolean? = null
         @Volatile private var lastScreenOnRefreshMs: Long = 0L
-
+        @Volatile private var chargingOverride: Boolean? = null
         @Volatile private var batteryMonitor: BroadcastReceiver? = null
+        @Volatile private var retryGeneration: Int = 0
+        @Volatile private var fullJob: Job? = null
 
-        private fun refreshAll(context: Context) {
-            val appWidgetManager = AppWidgetManager.getInstance(context)
-            val componentName = ComponentName(context, NiagaraGlanceWidgetReceiver::class.java)
-            val appWidgetIds = appWidgetManager.getAppWidgetIds(componentName)
-            if (appWidgetIds != null && appWidgetIds.isNotEmpty()) {
-                updateAllWidgets(context, appWidgetManager, appWidgetIds)
+        fun ensureMonitor(context: Context) = ensureBatteryMonitorRegistered(context)
+
+        /**
+         * Paints clock/date/battery/bolt/cached weather/agenda on the calling thread.
+         * Never hits the network. This is what makes plug/unplug and 1% steps match Niagara.
+         */
+        @JvmStatic
+        fun pushFast(context: Context) {
+            val app = context.applicationContext
+            ensureBatteryMonitorRegistered(app)
+            val ids = widgetIds(app)
+            if (ids.isEmpty()) return
+            val snap = currentSnapshot(app)
+            val views = GlanceRenderer.build(app, snap)
+            val mgr = AppWidgetManager.getInstance(app)
+            for (id in ids) {
+                try {
+                    mgr.updateAppWidget(id, views)
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                }
             }
         }
 
+        @Suppress("UNUSED_PARAMETER")
+        fun updateAllWidgets(
+            context: Context,
+            appWidgetManager: AppWidgetManager = AppWidgetManager.getInstance(context),
+            appWidgetIds: IntArray? = null
+        ) {
+            pushFast(context)
+            pushFull(context)
+        }
+
+        private fun currentSnapshot(context: Context): GlanceSnapshot {
+            val battery = BatteryHelper.getBatteryInfo(context)
+            val charging = chargingOverride ?: battery.isCharging
+            lastBatteryPct = battery.percentage
+            lastBatteryCharging = charging
+            if (chargingOverride != null && battery.isCharging == chargingOverride) {
+                chargingOverride = null
+            }
+            return GlanceRenderer.snapshot(
+                context = context,
+                batteryPct = battery.percentage,
+                isCharging = charging,
+                weather = GlanceCache.weather(context),
+                agenda = GlanceCache.agenda(context)
+            )
+        }
+
+        private fun pushFull(context: Context) {
+            val app = context.applicationContext
+            ensureBatteryMonitorRegistered(app)
+            fullJob?.cancel()
+            fullJob = ioScope.launch {
+                try {
+                    if (!GlanceCache.weatherFresh()) {
+                        GlanceCache.putWeather(app, WeatherHelper.fetchWeather(app))
+                    }
+                    GlanceCache.putAgenda(app, CalendarHelper.getNextEvent(app))
+                    mainHandler.post { pushFast(app) }
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    mainHandler.post { pushFast(app) }
+                }
+            }
+        }
+
+        private fun scheduleBindRetries(context: Context) {
+            val app = context.applicationContext
+            val token = ++retryGeneration
+            for (delay in longArrayOf(250L, 1_000L, 3_000L)) {
+                mainHandler.postDelayed({
+                    if (token == retryGeneration) pushFast(app)
+                }, delay)
+            }
+        }
+
+        fun scheduleMinuteAlarm(context: Context) {
+            val app = context.applicationContext
+            val am = app.getSystemService(AlarmManager::class.java) ?: return
+            val next = ((System.currentTimeMillis() / 60_000L) + 1L) * 60_000L + 80L
+            val pi = minutePendingIntent(app)
+            try {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !am.canScheduleExactAlarms()) {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+                } else {
+                    am.setExactAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+                }
+            } catch (_: Exception) {
+                try {
+                    am.setAndAllowWhileIdle(AlarmManager.RTC, next, pi)
+                } catch (_: Exception) {
+                }
+            }
+        }
+
+        private fun cancelMinuteAlarm(context: Context) {
+            val am = context.applicationContext.getSystemService(AlarmManager::class.java) ?: return
+            am.cancel(minutePendingIntent(context.applicationContext))
+        }
+
+        private fun minutePendingIntent(app: Context): PendingIntent {
+            val intent = Intent(app, NiagaraGlanceWidgetReceiver::class.java).apply {
+                this.action = ACTION_FORCE_UPDATE
+            }
+            return PendingIntent.getBroadcast(
+                app,
+                MINUTE_ALARM_REQUEST,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+
+        private fun widgetIds(context: Context): IntArray {
+            val mgr = AppWidgetManager.getInstance(context)
+            return mgr.getAppWidgetIds(ComponentName(context, NiagaraGlanceWidgetReceiver::class.java))
+                ?: intArrayOf()
+        }
+
         /**
-         * ACTION_BATTERY_CHANGED is sticky and can NEVER be received via the manifest, and
-         * ACTION_SCREEN_ON / ACTION_USER_PRESENT are not delivered to manifest receivers on
-         * API 26+. Hence the stale-percentage bug: POWER_CONNECTED fires once when the cable
-         * is plugged, but nothing wakes the widget as the level climbs 13% -> 14%.
-         * This runtime monitor closes that gap. Registration is re-entrant and lazily
-         * re-armed from onUpdate/onReceive so it survives process death.
+         * ACTION_BATTERY_CHANGED / ACTION_SCREEN_ON / TIME_TICK are not delivered to
+         * manifest receivers. A runtime receiver on the application context covers
+         * them for as long as the process is alive; POWER_* manifest actions re-arm it.
          */
         @Synchronized
         fun ensureBatteryMonitorRegistered(context: Context) {
@@ -113,15 +249,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             val appContext = context.applicationContext
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
-                    // Forward to the provider instance path so throttling stays in one place.
-                    // Use the application context: the receiver outlives any single callback.
-                    this@Companion.onBatteryMonitorEvent(appContext, intent)
+                    onBatteryMonitorEvent(appContext, intent)
                 }
             }
             val filter = IntentFilter().apply {
                 addAction(Intent.ACTION_BATTERY_CHANGED)
                 addAction(Intent.ACTION_SCREEN_ON)
                 addAction(Intent.ACTION_USER_PRESENT)
+                addAction(Intent.ACTION_TIME_TICK)
             }
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -131,8 +266,6 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 }
                 batteryMonitor = receiver
             } catch (_: Exception) {
-                // Registration can fail in restricted contexts (e.g. some test harnesses);
-                // manifest receivers + periodic updates remain as fallback.
             }
         }
 
@@ -140,17 +273,25 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             when (intent.action) {
                 Intent.ACTION_BATTERY_CHANGED -> {
                     val info = BatteryHelper.parseBatteryIntent(intent)
-                    if (info.percentage != lastBatteryPct || info.isCharging != lastBatteryCharging) {
+                    val charging = chargingOverride ?: info.isCharging
+                    if (info.percentage != lastBatteryPct || charging != lastBatteryCharging) {
                         lastBatteryPct = info.percentage
-                        lastBatteryCharging = info.isCharging
-                        refreshAll(appContext)
+                        lastBatteryCharging = charging
+                        pushFast(appContext)
+                    } else if (chargingOverride != null && info.isCharging == chargingOverride) {
+                        chargingOverride = null
                     }
+                }
+                Intent.ACTION_TIME_TICK -> {
+                    pushFast(appContext)
+                    scheduleMinuteAlarm(appContext)
                 }
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     val now = System.currentTimeMillis()
                     if (now - lastScreenOnRefreshMs > SCREEN_ON_DEBOUNCE_MS) {
                         lastScreenOnRefreshMs = now
-                        refreshAll(appContext)
+                        pushFast(appContext)
+                        pushFull(appContext)
                     }
                 }
             }
@@ -162,121 +303,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             try {
                 context.applicationContext.unregisterReceiver(receiver)
             } catch (_: Exception) {
-                // Already unregistered or process shutting down; safe to ignore.
             } finally {
                 batteryMonitor = null
-            }
-        }
-
-        fun updateAllWidgets(
-            context: Context,
-            appWidgetManager: AppWidgetManager = AppWidgetManager.getInstance(context),
-            appWidgetIds: IntArray? = null
-        ) {
-            val ids = appWidgetIds ?: run {
-                val componentName = ComponentName(context, NiagaraGlanceWidgetReceiver::class.java)
-                appWidgetManager.getAppWidgetIds(componentName)
-            }
-            if (ids == null || ids.isEmpty()) return
-
-            CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    val batteryInfo = BatteryHelper.getBatteryInfo(context)
-                    // Sync the push-path cache so a poll doesn't re-trigger a battery update.
-                    lastBatteryPct = batteryInfo.percentage
-                    lastBatteryCharging = batteryInfo.isCharging
-
-                    val agendaItem = CalendarHelper.getNextEvent(context)
-                    val nowMs = System.currentTimeMillis()
-                    val weatherInfo = run {
-                        val cached = lastWeather
-                        if (cached != null && nowMs - lastWeatherMs < WEATHER_TTL_MS) {
-                            cached
-                        } else {
-                            WeatherHelper.fetchWeather(context).also {
-                                lastWeather = it
-                                lastWeatherMs = nowMs
-                            }
-                        }
-                    }
-
-                    val dateFormat = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
-                    val dateString = dateFormat.format(Date())
-
-                    for (widgetId in ids) {
-                        val views = RemoteViews(context.packageName, R.layout.widget_niagara_glance)
-
-                        // 1. Date
-                        views.setTextViewText(R.id.glance_date, dateString)
-
-                        // 2. Battery (Percentage + Charging bolt)
-                        views.setTextViewText(R.id.glance_battery_pct, "${batteryInfo.percentage}%")
-                        views.setViewVisibility(
-                            R.id.glance_battery_bolt,
-                            if (batteryInfo.isCharging) View.VISIBLE else View.GONE
-                        )
-
-                        // 3. Weather
-                        views.setImageViewResource(R.id.glance_weather_icon, weatherInfo.iconRes)
-                        views.setTextViewText(R.id.glance_weather_temp, weatherInfo.temperature)
-
-                        // 4. Agenda Preview
-                        if (agendaItem != null && agendaItem.title.isNotEmpty() && agendaItem.relativeTime.isNotEmpty()) {
-                            val countStr = if (agendaItem.additionalCount > 0) " +${agendaItem.additionalCount}" else ""
-                            views.setTextViewText(
-                                R.id.glance_agenda,
-                                "${agendaItem.title} · ${agendaItem.relativeTime}$countStr"
-                            )
-                            views.setViewVisibility(R.id.glance_agenda, View.VISIBLE)
-                        } else {
-                            views.setViewVisibility(R.id.glance_agenda, View.GONE)
-                        }
-
-                        // Pending Intents
-                        // Alarm intent for clock
-                        val alarmIntent = Intent(AlarmClock.ACTION_SHOW_ALARMS).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
-                        val alarmPending = PendingIntent.getActivity(
-                            context,
-                            1001,
-                            alarmIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        views.setOnClickPendingIntent(R.id.glance_clock, alarmPending)
-
-                        // Calendar intent for date & agenda
-                        val calendarIntent = Intent(Intent.ACTION_VIEW).apply {
-                            data = CalendarContract.CONTENT_URI
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
-                        val calendarPending = PendingIntent.getActivity(
-                            context,
-                            1002,
-                            calendarIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        views.setOnClickPendingIntent(R.id.glance_date, calendarPending)
-                        views.setOnClickPendingIntent(R.id.glance_agenda, calendarPending)
-                        views.setOnClickPendingIntent(R.id.glance_weather_container, calendarPending)
-
-                        // Battery usage summary intent
-                        val batteryIntent = Intent(Intent.ACTION_POWER_USAGE_SUMMARY).apply {
-                            flags = Intent.FLAG_ACTIVITY_NEW_TASK
-                        }
-                        val batteryPending = PendingIntent.getActivity(
-                            context,
-                            1003,
-                            batteryIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        views.setOnClickPendingIntent(R.id.glance_battery_container, batteryPending)
-
-                        appWidgetManager.updateAppWidget(widgetId, views)
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
-                }
             }
         }
     }

@@ -1,58 +1,42 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- FONT STRATEGY (verified): since the June 2021 security update, Android's widget host
-     inflates RemoteViews with a RESTRICTED context that silently ignores custom
-     android:fontFamily="@font/..." and falls back to the system font (Google Issue
-     190444596, "intended behaviour for security reasons"). OPPO Sans and Josefin Sans
-     therefore NEVER rendered in this widget despite applying cleanly in-layout.
-     Bundling Work Sans (or any @font) would fail identically, so the widget uses only
-     platform families, which are guaranteed. On OnePlus/ColorOS these resolve to the
-     system sans (OnePlus Sans) — the closest attainable match to Niagara Neo.
-     Work Sans IS bundled for the in-app UI (MainActivity), where custom fonts work.
-     Calibrated on 1080p screenshots: clock band native=97px -> 44sp sans-serif-light;
-     rows carry ~15% more ink/column than Regular -> 14sp sans-serif-medium
-     ('S' matches native 23px; native row2 is narrower than 16sp OPPO at 559 vs 596px).
-     Root paddingStart 40dp aligns our left edge with the native inset. -->
+<!-- Niagara Neo = Josefin Sans Light (clock) + Josefin Sans Medium (rows).
+     Custom android:fontFamily is dropped by the widget host, so every glyph is
+     an ImageView bitmap rendered in-process. No vectors / TextClock here:
+     those are the two things Niagara fails to inflate on first bind. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/glance_root"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:orientation="vertical"
-    android:paddingStart="40dp"
+    android:paddingStart="36dp"
     android:paddingTop="8dp"
     android:paddingEnd="16dp"
     android:paddingBottom="8dp">
 
-    <!-- Row 1: Real-time TextClock ticking every minute (native launcher process, 0ms latency) -->
-    <TextClock
+    <ImageView
         android:id="@+id/glance_clock"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:fontFamily="sans-serif-light"
-        android:format12Hour="h:mm"
-        android:format24Hour="H:mm"
-        android:includeFontPadding="false"
-        android:textColor="#FFFFFF"
-        android:textSize="44sp" />
+        android:adjustViewBounds="true"
+        android:contentDescription="@null"
+        android:scaleType="fitStart" />
 
-    <!-- Row 2: Date + Battery + Weather (native date sits ~8px right of clock: 4dp start margin) -->
     <LinearLayout
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="4dp"
-        android:layout_marginTop="2dp"
+        android:layout_marginStart="3dp"
+        android:layout_marginTop="8dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
-        <!-- Date -->
-        <TextView
+        <ImageView
             android:id="@+id/glance_date"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:fontFamily="sans-serif-medium"
-            android:includeFontPadding="false"
-            android:textColor="#FFFFFF"
-            android:textSize="14sp" />
+            android:adjustViewBounds="true"
+            android:contentDescription="@null"
+            android:scaleType="fitStart" />
 
-        <!-- Battery Container (native text->bolt gap 29px ~= 8dp + glyph bearings) -->
         <LinearLayout
             android:id="@+id/glance_battery_container"
             android:layout_width="wrap_content"
@@ -66,21 +50,20 @@
                 android:layout_width="14dp"
                 android:layout_height="20dp"
                 android:layout_marginEnd="2dp"
+                android:adjustViewBounds="true"
                 android:contentDescription="@null"
-                android:src="@drawable/ic_glance_charging"
+                android:scaleType="fitCenter"
                 android:visibility="gone" />
 
-            <TextView
+            <ImageView
                 android:id="@+id/glance_battery_pct"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-medium"
-                android:includeFontPadding="false"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:scaleType="fitStart" />
         </LinearLayout>
 
-        <!-- Weather Container (native pct->icon gap 33px ~= 10dp; icon->temp 20px ~= 5dp) -->
         <LinearLayout
             android:id="@+id/glance_weather_container"
             android:layout_width="wrap_content"
@@ -91,35 +74,31 @@
 
             <ImageView
                 android:id="@+id/glance_weather_icon"
-                android:layout_width="20dp"
-                android:layout_height="20dp"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
                 android:layout_marginEnd="5dp"
+                android:adjustViewBounds="true"
                 android:contentDescription="@null"
-                android:src="@drawable/ic_weather_rain" />
+                android:scaleType="fitCenter" />
 
-            <TextView
+            <ImageView
                 android:id="@+id/glance_weather_temp"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:fontFamily="sans-serif-medium"
-                android:includeFontPadding="false"
-                android:textColor="#FFFFFF"
-                android:textSize="14sp" />
+                android:adjustViewBounds="true"
+                android:contentDescription="@null"
+                android:scaleType="fitStart" />
         </LinearLayout>
-
     </LinearLayout>
 
-    <!-- Row 3: Agenda Preview (e.g. Janmashtami · today +1), aligned with row 2 -->
-    <TextView
+    <ImageView
         android:id="@+id/glance_agenda"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="4dp"
+        android:layout_marginStart="3dp"
         android:layout_marginTop="4dp"
-        android:fontFamily="sans-serif-medium"
-        android:includeFontPadding="false"
-        android:textColor="#FFFFFF"
-        android:textSize="14sp"
+        android:adjustViewBounds="true"
+        android:contentDescription="@null"
+        android:scaleType="fitStart"
         android:visibility="gone" />
-
 </LinearLayout>

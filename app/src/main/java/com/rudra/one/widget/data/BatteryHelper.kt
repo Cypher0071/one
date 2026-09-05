@@ -11,16 +11,22 @@ data class BatteryInfo(
 )
 
 object BatteryHelper {
-    /** Reads the current sticky battery state. */
     fun getBatteryInfo(context: Context): BatteryInfo {
-        val batteryStatus: Intent? = IntentFilter(Intent.ACTION_BATTERY_CHANGED).let { ifilter ->
-            context.registerReceiver(null, ifilter)
+        val bm = context.getSystemService(BatteryManager::class.java)
+        val sticky: Intent? = try {
+            context.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        } catch (_: Exception) {
+            null
         }
-        return parseBatteryIntent(batteryStatus)
+        val fromSticky = parseBatteryIntent(sticky)
+
+        val cap = bm?.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY) ?: Int.MIN_VALUE
+        val percentage = if (cap in 0..100) cap else fromSticky.percentage
+        // Prefer EXTRA_PLUGGED from the sticky broadcast so unplug matches Niagara.
+        val charging = if (sticky != null) fromSticky.isCharging else (bm?.isCharging ?: false)
+        return BatteryInfo(percentage = percentage, isCharging = charging)
     }
 
-    /** Parses a (possibly sticky/broadcast) ACTION_BATTERY_CHANGED intent. Shared by the
-     *  live battery monitor so polling and push paths compute identical results. */
     fun parseBatteryIntent(batteryStatus: Intent?): BatteryInfo {
         val level: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
@@ -30,11 +36,10 @@ object BatteryHelper {
             100
         }
 
-        val status: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_STATUS, -1) ?: -1
-        val plugged: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_PLUGGED, -1) ?: 0
-        val isCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
-                status == BatteryManager.BATTERY_STATUS_FULL ||
-                plugged != 0
+        val plugged: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) ?: 0
+        // Bolt tracks the cable, not BATTERY_STATUS_*: on ColorOS the status extra
+        // can stay CHARGING for a second after unplug, which is why the bolt stuck.
+        val isCharging = plugged != 0
 
         return BatteryInfo(percentage = percentage, isCharging = isCharging)
     }
