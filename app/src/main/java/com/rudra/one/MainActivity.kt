@@ -119,6 +119,17 @@ fun OneAppScreen() {
         )
     }
 
+    var canScheduleExactAlarms by remember {
+        mutableStateOf(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val am = context.getSystemService(android.app.AlarmManager::class.java)
+                am?.canScheduleExactAlarms() == true
+            } else {
+                true
+            }
+        )
+    }
+
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
@@ -227,6 +238,24 @@ fun OneAppScreen() {
                     isGranted = hasNotificationPermission,
                     onGrantClick = {
                         notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                    }
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !canScheduleExactAlarms) {
+                Spacer(modifier = Modifier.height(16.dp))
+                PermissionCard(
+                    title = "Alarms & Reminders",
+                    description = "Required on Android 12+ for sub-second widget clock synchronization.",
+                    isGranted = canScheduleExactAlarms,
+                    onGrantClick = {
+                        val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                            data = Uri.parse("package:${context.packageName}")
+                        }
+                        try {
+                            context.startActivity(intent)
+                        } catch (_: Exception) {
+                        }
                     }
                 )
             }

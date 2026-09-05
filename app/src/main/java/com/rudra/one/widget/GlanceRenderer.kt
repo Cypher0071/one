@@ -53,6 +53,38 @@ internal object GlanceRenderer {
     @Volatile private var clockFace: Typeface? = null
     @Volatile private var rowFace: Typeface? = null
 
+    @Volatile private var cachedDateText: String? = null
+    @Volatile private var cachedDateBmp: Bitmap? = null
+
+    @Volatile private var cachedBatteryText: String? = null
+    @Volatile private var cachedBatteryBmp: Bitmap? = null
+
+    @Volatile private var cachedWeatherText: String? = null
+    @Volatile private var cachedWeatherBmp: Bitmap? = null
+
+    @Volatile private var cachedWeatherIconRes: Int = 0
+    @Volatile private var cachedWeatherIconBmp: Bitmap? = null
+
+    @Volatile private var cachedBoltBmp: Bitmap? = null
+
+    @Volatile private var cachedAgendaText: String? = null
+    @Volatile private var cachedAgendaBmp: Bitmap? = null
+
+    @Volatile private var preRenderedTime: String? = null
+    @Volatile private var preRenderedClockBmp: Bitmap? = null
+
+    fun preRenderNextMinute(context: Context, nextMs: Long) {
+        val roundedMs = ((nextMs + 500L) / 1000L) * 1000L
+        val now = Date(roundedMs)
+        val timePattern = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
+        val timeStr = SimpleDateFormat(timePattern, Locale.getDefault()).format(now)
+        if (preRenderedTime == timeStr && preRenderedClockBmp != null) return
+        val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
+        val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING)
+        preRenderedTime = timeStr
+        preRenderedClockBmp = bmp
+    }
+
     fun snapshot(
         context: Context,
         batteryPct: Int,
@@ -81,32 +113,64 @@ internal object GlanceRenderer {
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
 
-        views.setImageViewBitmap(
-            R.id.glance_clock,
-            renderText(context, snap.time, CLOCK_SP, clockTf, CLOCK_TRACKING)
-        )
-        views.setImageViewBitmap(
-            R.id.glance_date,
-            renderText(context, snap.date, ROW_SP, rowTf)
-        )
-        views.setImageViewBitmap(
-            R.id.glance_battery_pct,
-            renderText(context, "${snap.batteryPct}%", ROW_SP, rowTf)
-        )
-        views.setImageViewBitmap(
-            R.id.glance_weather_temp,
-            renderText(context, snap.weather.temperature, ROW_SP, rowTf)
-        )
-        views.setImageViewBitmap(
-            R.id.glance_weather_icon,
-            drawableBitmap(context, snap.weather.iconRes, ICON_DP, ICON_DP)
-        )
+        val clockBmp = if (preRenderedTime == snap.time && preRenderedClockBmp != null) {
+            preRenderedClockBmp!!
+        } else {
+            val bmp = renderText(context, snap.time, CLOCK_SP, clockTf, CLOCK_TRACKING)
+            preRenderedTime = snap.time
+            preRenderedClockBmp = bmp
+            bmp
+        }
+        views.setImageViewBitmap(R.id.glance_clock, clockBmp)
+
+        val dateBmp = if (cachedDateText == snap.date && cachedDateBmp != null) {
+            cachedDateBmp!!
+        } else {
+            val bmp = renderText(context, snap.date, ROW_SP, rowTf)
+            cachedDateText = snap.date
+            cachedDateBmp = bmp
+            bmp
+        }
+        views.setImageViewBitmap(R.id.glance_date, dateBmp)
+
+        val batteryText = "${snap.batteryPct}%"
+        val batteryBmp = if (cachedBatteryText == batteryText && cachedBatteryBmp != null) {
+            cachedBatteryBmp!!
+        } else {
+            val bmp = renderText(context, batteryText, ROW_SP, rowTf)
+            cachedBatteryText = batteryText
+            cachedBatteryBmp = bmp
+            bmp
+        }
+        views.setImageViewBitmap(R.id.glance_battery_pct, batteryBmp)
+
+        val tempText = snap.weather.temperature
+        val tempBmp = if (cachedWeatherText == tempText && cachedWeatherBmp != null) {
+            cachedWeatherBmp!!
+        } else {
+            val bmp = renderText(context, tempText, ROW_SP, rowTf)
+            cachedWeatherText = tempText
+            cachedWeatherBmp = bmp
+            bmp
+        }
+        views.setImageViewBitmap(R.id.glance_weather_temp, tempBmp)
+
+        val iconRes = snap.weather.iconRes
+        val iconBmp = if (cachedWeatherIconRes == iconRes && cachedWeatherIconBmp != null) {
+            cachedWeatherIconBmp!!
+        } else {
+            val bmp = drawableBitmap(context, iconRes, ICON_DP, ICON_DP)
+            cachedWeatherIconRes = iconRes
+            cachedWeatherIconBmp = bmp
+            bmp
+        }
+        views.setImageViewBitmap(R.id.glance_weather_icon, iconBmp)
 
         if (snap.isCharging) {
-            views.setImageViewBitmap(
-                R.id.glance_battery_bolt,
-                drawableBitmap(context, R.drawable.ic_glance_charging, BOLT_W_DP, BOLT_H_DP)
-            )
+            val boltBmp = cachedBoltBmp ?: drawableBitmap(context, R.drawable.ic_glance_charging, BOLT_W_DP, BOLT_H_DP).also {
+                cachedBoltBmp = it
+            }
+            views.setImageViewBitmap(R.id.glance_battery_bolt, boltBmp)
             views.setViewVisibility(R.id.glance_battery_bolt, View.VISIBLE)
         } else {
             views.setViewVisibility(R.id.glance_battery_bolt, View.GONE)
@@ -115,15 +179,16 @@ internal object GlanceRenderer {
         val agenda = snap.agenda
         if (agenda != null && agenda.title.isNotEmpty() && agenda.relativeTime.isNotEmpty()) {
             val extra = if (agenda.additionalCount > 0) " +${agenda.additionalCount}" else ""
-            views.setImageViewBitmap(
-                R.id.glance_agenda,
-                renderText(
-                    context,
-                    "${agenda.title} · ${agenda.relativeTime}$extra",
-                    ROW_SP,
-                    rowTf
-                )
-            )
+            val agendaText = "${agenda.title} · ${agenda.relativeTime}$extra"
+            val agendaBmp = if (cachedAgendaText == agendaText && cachedAgendaBmp != null) {
+                cachedAgendaBmp!!
+            } else {
+                val bmp = renderText(context, agendaText, ROW_SP, rowTf)
+                cachedAgendaText = agendaText
+                cachedAgendaBmp = bmp
+                bmp
+            }
+            views.setImageViewBitmap(R.id.glance_agenda, agendaBmp)
             views.setViewVisibility(R.id.glance_agenda, View.VISIBLE)
         } else {
             views.setViewVisibility(R.id.glance_agenda, View.GONE)

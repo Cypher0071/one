@@ -40,12 +40,18 @@ class NiagaraGlanceService : Service() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var tickerJob: Job? = null
     private var internalReceiver: BroadcastReceiver? = null
+    private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onCreate() {
         super.onCreate()
+        isRunning = true
         GlanceRenderer.preloadFonts(this)
+        val pm = getSystemService(android.os.PowerManager::class.java)
+        wakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "one:NiagaraGlanceLiveSync")?.apply {
+            setReferenceCounted(false)
+        }
         startForegroundWithNotification()
         registerInternalReceiver()
         startTicker()
@@ -66,9 +72,15 @@ class NiagaraGlanceService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        isRunning = false
         tickerJob?.cancel()
         serviceScope.cancel()
         unregisterInternalReceiver()
+        try {
+            if (wakeLock?.isHeld == true) wakeLock?.release()
+        } catch (_: Exception) {
+        }
+        wakeLock = null
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -138,14 +150,28 @@ class NiagaraGlanceService : Service() {
         }
     }
 
+    private fun acquireBriefWakeLock(timeoutMs: Long) {
+        try {
+            wakeLock?.acquire(timeoutMs)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun startTicker() {
         tickerJob?.cancel()
         tickerJob = serviceScope.launch {
             while (isActive) {
                 val now = System.currentTimeMillis()
-                // Target next minute boundary + 25ms offset to strictly land on the new minute
-                val nextMinuteMs = ((now / 60_000L) + 1L) * 60_000L + 25L
-                val delayMs = (nextMinuteMs - now).coerceAtLeast(20L)
+                // Target next minute boundary + 10ms offset to strictly land on the new minute
+                val nextMinuteMs = ((now / 60_000L) + 1L) * 60_000L + 10L
+                val delayMs = (nextMinuteMs - now).coerceAtLeast(10L)
+
+                // Pre-render the upcoming minute in advance so the tick is instant
+                try {
+                    GlanceRenderer.preRenderNextMinute(this@NiagaraGlanceService, nextMinuteMs)
+                } catch (_: Exception) {
+                }
+
                 delay(delayMs)
 
                 // Push clock update instantly at the top of the minute
@@ -161,13 +187,18 @@ class NiagaraGlanceService : Service() {
             override fun onReceive(context: Context, intent: Intent) {
                 when (intent.action) {
                     Intent.ACTION_TIME_TICK -> {
+                        acquireBriefWakeLock(1000L)
                         NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
                         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
                     }
                     Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
+                        acquireBriefWakeLock(2000L)
                         NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
                         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
                         startTicker()
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
                     }
                     Intent.ACTION_BATTERY_CHANGED -> {
                         val info = BatteryHelper.parseBatteryIntent(intent)
@@ -183,6 +214,7 @@ class NiagaraGlanceService : Service() {
                     Intent.ACTION_TIMEZONE_CHANGED,
                     Intent.ACTION_DATE_CHANGED,
                     Intent.ACTION_LOCALE_CHANGED -> {
+                        acquireBriefWakeLock(1000L)
                         NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
                         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
                         startTicker()
@@ -202,6 +234,7 @@ class NiagaraGlanceService : Service() {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_DATE_CHANGED)
             addAction(Intent.ACTION_LOCALE_CHANGED)
+            priority = IntentFilter.SYSTEM_HIGH_PRIORITY
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -228,6 +261,8 @@ class NiagaraGlanceService : Service() {
     companion object {
         private const val CHANNEL_ID = "niagara_glance_live_sync"
         private const val NOTIFICATION_ID = 8801
+
+        @Volatile var isRunning: Boolean = false
 
         fun startIfWidgetsExist(context: Context) {
             val app = context.applicationContext

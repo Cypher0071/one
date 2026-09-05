@@ -87,12 +87,31 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 onPowerDisconnected(context)
             }
             ACTION_FORCE_UPDATE -> {
-                scheduleMinuteAlarm(context)
-                pushFast(context, force = true)
-                NiagaraGlanceService.startIfWidgetsExist(context)
-                if (!GlanceCache.weatherFresh()) {
-                    val pendingResult = goAsync()
-                    pushFull(context, pendingResult)
+                val pendingResult = goAsync()
+                ioScope.launch {
+                    try {
+                        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                        val wl = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "one:MinuteAlarmWakeLock")
+                        try {
+                            wl?.acquire(2000L)
+                            scheduleMinuteAlarm(context)
+                            pushFast(context, force = true)
+                            NiagaraGlanceService.startIfWidgetsExist(context)
+                            if (!GlanceCache.weatherFresh()) {
+                                pushFull(context)
+                            }
+                        } finally {
+                            try {
+                                if (wl?.isHeld == true) wl.release()
+                            } catch (_: Exception) {
+                            }
+                        }
+                    } finally {
+                        try {
+                            pendingResult.finish()
+                        } catch (_: Exception) {
+                        }
+                    }
                 }
             }
             Intent.ACTION_USER_PRESENT,
@@ -237,8 +256,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 return
             }
             val now = System.currentTimeMillis()
-            // +50ms offset guarantees crossing into the new minute
-            val next = ((now / 60_000L) + 1L) * 60_000L + 50L
+            // +10ms offset guarantees crossing into the new minute with sub-second accuracy
+            val next = ((now / 60_000L) + 1L) * 60_000L + 10L
             val pi = minutePendingIntent(app)
             try {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -285,7 +304,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
          */
         @Synchronized
         fun ensureBatteryMonitorRegistered(context: Context) {
-            if (batteryMonitor != null) return
+            if (batteryMonitor != null || NiagaraGlanceService.isRunning) return
             val appContext = context.applicationContext
             val receiver = object : BroadcastReceiver() {
                 override fun onReceive(context: Context, intent: Intent) {
