@@ -116,7 +116,32 @@ class ScreenTimeoutHelperTest {
         assertEquals("5 seconds", ScreenTimeoutHelper.formatTimeoutVerbose(5_000))
         assertEquals("1 minute", ScreenTimeoutHelper.formatTimeoutVerbose(60_000))
         assertEquals("2 minutes", ScreenTimeoutHelper.formatTimeoutVerbose(120_000))
+        assertEquals("10 minutes", ScreenTimeoutHelper.formatTimeoutVerbose(600_000))
         assertEquals("1 min 1 sec", ScreenTimeoutHelper.formatTimeoutVerbose(61_000))
         assertEquals("2 mins 15 secs", ScreenTimeoutHelper.formatTimeoutVerbose(135_000))
+    }
+
+    @Test
+    fun testIs30mActive_withBoundaryTolerance() {
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_799_000))
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_799_999))
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_800_000))
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_800_001))
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_805_000))
+        assertTrue(ScreenTimeoutHelper.is30mActive(1_810_000))
+
+        assertFalse(ScreenTimeoutHelper.is30mActive(1_780_000))
+        assertFalse(ScreenTimeoutHelper.is30mActive(1_820_000))
+    }
+
+    @Test
+    fun testConstants_definedProperly() {
+        assertEquals(15_000, ScreenTimeoutHelper.TIMEOUT_15S)
+        assertEquals(30_000, ScreenTimeoutHelper.TIMEOUT_30S)
+        assertEquals(600_000, ScreenTimeoutHelper.TIMEOUT_10M)
+        assertEquals(1_800_000, ScreenTimeoutHelper.TIMEOUT_30M)
+        assertEquals("tile_is_active", ScreenTimeoutHelper.KEY_TILE_ACTIVE)
+        assertEquals("tile_activated_at", ScreenTimeoutHelper.KEY_ACTIVATED_AT)
+        assertEquals("tile_actual_timeout", ScreenTimeoutHelper.KEY_ACTUAL_TIMEOUT)
     }
 }

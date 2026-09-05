@@ -18,7 +18,7 @@ import com.rudra.one.R
 import com.rudra.one.timeout.ScreenTimeoutHelper
 
 /**
- * Quick Settings Tile service that toggles screen timeout intervals on click.
+ * Quick Settings Tile service that toggles 30-minute screen timeout on click.
  */
 class ScreenTimeoutTileService : TileService() {
 
@@ -55,15 +55,19 @@ class ScreenTimeoutTileService : TileService() {
             return
         }
 
+        val wasActive = ScreenTimeoutHelper.isTileActive(this)
         val newTimeout = ScreenTimeoutHelper.toggleTimeout(this)
+
         if (newTimeout != null) {
-            updateTileState(newTimeout)
-            val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(newTimeout)
-            Toast.makeText(
-                this,
-                getString(R.string.screen_timeout_set_toast, verbose),
-                Toast.LENGTH_SHORT
-            ).show()
+            updateTileState()
+            val message = if (!wasActive) {
+                val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.TIMEOUT_30M)
+                getString(R.string.screen_timeout_set_toast, verbose)
+            } else {
+                val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(newTimeout)
+                getString(R.string.screen_timeout_set_toast, verbose)
+            }
+            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
         } else {
             Toast.makeText(
                 this,
@@ -94,22 +98,34 @@ class ScreenTimeoutTileService : TileService() {
             }
             tile.contentDescription = getString(R.string.tile_permission_needed_desc)
         } else {
-            val timeout = overrideTimeout ?: ScreenTimeoutHelper.getCurrentTimeout(this)
-            val formatted = ScreenTimeoutHelper.formatTimeout(timeout)
+            val isActive = ScreenTimeoutHelper.isTileActive(this)
+            val currentSystemTimeout = ScreenTimeoutHelper.getCurrentTimeout(this)
 
-            tile.state = if (ScreenTimeoutHelper.is30mActive(timeout)) {
-                Tile.STATE_ACTIVE
-            } else {
-                Tile.STATE_INACTIVE
-            }
+            if (isActive) {
+                tile.state = Tile.STATE_ACTIVE
+                val subtitle = ScreenTimeoutHelper.formatTimeout(ScreenTimeoutHelper.TIMEOUT_30M)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.label = getString(R.string.tile_screen_timeout_label)
+                    tile.subtitle = subtitle
+                } else {
+                    tile.label = getString(R.string.tile_label_with_value, subtitle)
+                }
+                tile.contentDescription = getString(R.string.tile_content_desc, subtitle)
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                tile.label = getString(R.string.tile_screen_timeout_label)
-                tile.subtitle = formatted
+                // Ensure hardware WakeLock is held if process was restarted
+                ScreenTimeoutHelper.ensureActiveWakeLock(this)
             } else {
-                tile.label = getString(R.string.tile_label_with_value, formatted)
+                tile.state = Tile.STATE_INACTIVE
+                val timeout = overrideTimeout ?: currentSystemTimeout
+                val formatted = ScreenTimeoutHelper.formatTimeout(timeout)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    tile.label = getString(R.string.tile_screen_timeout_label)
+                    tile.subtitle = formatted
+                } else {
+                    tile.label = getString(R.string.tile_label_with_value, formatted)
+                }
+                tile.contentDescription = getString(R.string.tile_content_desc, formatted)
             }
-            tile.contentDescription = getString(R.string.tile_content_desc, formatted)
         }
 
         tile.updateTile()
@@ -120,7 +136,14 @@ class ScreenTimeoutTileService : TileService() {
         val observer = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) {
                 super.onChange(selfChange)
-                updateTileState()
+                // When tile is not active, observe system changes to update label and original timeout
+                if (!ScreenTimeoutHelper.isTileActive(this@ScreenTimeoutTileService)) {
+                    val current = ScreenTimeoutHelper.getCurrentTimeout(this@ScreenTimeoutTileService)
+                    if (current > 0 && current < ScreenTimeoutHelper.TIMEOUT_10M) {
+                        ScreenTimeoutHelper.saveOriginalTimeout(this@ScreenTimeoutTileService, current)
+                    }
+                    updateTileState()
+                }
             }
         }
         try {
