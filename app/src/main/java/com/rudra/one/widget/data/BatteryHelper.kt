@@ -11,10 +11,17 @@ data class BatteryInfo(
 )
 
 object BatteryHelper {
+    /** Reads the current sticky battery state. */
     fun getBatteryInfo(context: Context): BatteryInfo {
         val batteryStatus: Intent? = IntentFilter(Intent.ACTION_BATTERY_CHANGED).let { ifilter ->
             context.registerReceiver(null, ifilter)
         }
+        return parseBatteryIntent(batteryStatus)
+    }
+
+    /** Parses a (possibly sticky/broadcast) ACTION_BATTERY_CHANGED intent. Shared by the
+     *  live battery monitor so polling and push paths compute identical results. */
+    fun parseBatteryIntent(batteryStatus: Intent?): BatteryInfo {
         val level: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale: Int = batteryStatus?.getIntExtra(BatteryManager.EXTRA_SCALE, -1) ?: -1
         val percentage = if (level >= 0 && scale > 0) {

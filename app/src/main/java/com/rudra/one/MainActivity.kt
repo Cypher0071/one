@@ -37,10 +37,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        // Refresh the glance widget on app launch so newly granted
+        // calendar/location permissions reflect immediately.
+        NiagaraGlanceWidgetReceiver.updateAllWidgets(this)
         setContent {
             OneAppScreen()
         }
@@ -72,12 +76,16 @@ fun OneAppScreen() {
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasCalendarPermission = isGranted
+        // Agenda can now be read: push it to the widget immediately.
+        NiagaraGlanceWidgetReceiver.updateAllWidgets(context)
     }
 
     val locationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasLocationPermission = isGranted
+        // Location unlocks local weather: push it to the widget immediately.
+        NiagaraGlanceWidgetReceiver.updateAllWidgets(context)
     }
 
     Surface(
