@@ -97,7 +97,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                             scheduleMinuteAlarm(context)
                             pushFast(context, force = true)
                             NiagaraGlanceService.startIfWidgetsExist(context)
-                            if (!GlanceCache.weatherFresh()) {
+                            if (!GlanceCache.weatherFresh() || GlanceCache.shouldRefreshCalendar(System.currentTimeMillis())) {
                                 pushFull(context)
                             }
                         } finally {
@@ -211,7 +211,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     if (!GlanceCache.weatherFresh()) {
                         GlanceCache.putWeather(app, WeatherHelper.fetchWeather(app))
                     }
-                    GlanceCache.putAgenda(app, CalendarHelper.getNextEvent(app))
+                    val details = CalendarHelper.getNextEventDetails(app)
+                    GlanceCache.putEvent(app, details)
                     mainHandler.post { pushFast(app) }
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -221,6 +222,19 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                         pendingResult?.finish()
                     } catch (_: Exception) {
                     }
+                }
+            }
+        }
+
+        fun refreshCalendar(context: Context) {
+            val app = context.applicationContext
+            ioScope.launch {
+                try {
+                    val details = CalendarHelper.getNextEventDetails(app)
+                    GlanceCache.putEvent(app, details)
+                    mainHandler.post { pushFast(app, force = true) }
+                } catch (e: Exception) {
+                    e.printStackTrace()
                 }
             }
         }

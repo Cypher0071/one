@@ -196,6 +196,8 @@ internal object GlanceRenderer {
             views.setImageViewBitmap(R.id.glance_agenda, agendaBmp)
             views.setViewVisibility(R.id.glance_agenda, View.VISIBLE)
         } else {
+            cachedAgendaText = null
+            cachedAgendaBmp = null
             views.setViewVisibility(R.id.glance_agenda, View.GONE)
         }
 

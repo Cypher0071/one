@@ -130,4 +130,239 @@ class GlanceWidgetLogicTest {
         val expected = timeFmt.format(Date(baseMs + 60_000L))
         assertEquals("Pre-rendered minute must format 10:01", expected, preRenderedTime)
     }
+
+    @Test
+    fun testEventIgnoredWhenMoreThan24HoursAhead() {
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val baseCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 7, 19, 23, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = baseCal.timeInMillis
+
+        // 1. Ganesh Chaturthi 7 days ahead (Monday, 14 Sept 2026 UTC midnight)
+        val ganeshUtcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 14, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val rawBegin = ganeshUtcCal.timeInMillis
+        val rawEnd = rawBegin + (24 * 3600 * 1000L)
+
+        val ganeshEvent = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Ganesh Chaturthi",
+            begin = rawBegin,
+            end = rawEnd,
+            isAllDay = true
+        )
+
+        val result7Days = com.rudra.one.widget.data.CalendarHelper.filterEligibleEvents(
+            listOf(ganeshEvent),
+            nowMs,
+            timeZone
+        )
+        assertEquals("Event 7 days in advance must NOT be displayed", null, result7Days)
+
+        // 2. Timed event 25 hours ahead
+        val event25h = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Team Meeting",
+            begin = nowMs + (25 * 3600 * 1000L),
+            end = nowMs + (26 * 3600 * 1000L),
+            isAllDay = false
+        )
+        val result25h = com.rudra.one.widget.data.CalendarHelper.filterEligibleEvents(
+            listOf(event25h),
+            nowMs,
+            timeZone
+        )
+        assertEquals("Timed event 25 hours ahead must NOT be displayed", null, result25h)
+    }
+
+    @Test
+    fun testEventStartsShowingWithin24Hours() {
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val baseCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 7, 19, 23, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = baseCal.timeInMillis
+
+        // Timed event 23 hours ahead
+        val event23h = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Interview",
+            begin = nowMs + (23 * 3600 * 1000L),
+            end = nowMs + (24 * 3600 * 1000L),
+            isAllDay = false
+        )
+        val result23h = com.rudra.one.widget.data.CalendarHelper.filterEligibleEvents(
+            listOf(event23h),
+            nowMs,
+            timeZone
+        )
+        org.junit.Assert.assertNotNull("Event within 24h must be displayed", result23h)
+        assertEquals("Interview", result23h!!.title)
+    }
+
+    @Test
+    fun testTimedEventLifecycleCountdownsAndDisappearance() {
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val startCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 8, 15, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val startMs = startCal.timeInMillis // Target meeting start: 3:00 PM
+        val endMs = startMs + (3600 * 1000L) // 1 hr duration: 4:00 PM
+
+        // 1. More than 24h before
+        assertEquals(false, com.rudra.one.widget.data.CalendarHelper.isEventActive(startMs, endMs, startMs - (25 * 3600 * 1000L)))
+
+        // 2. Exactly 24h before
+        assertEquals(true, com.rudra.one.widget.data.CalendarHelper.isEventActive(startMs, endMs, startMs - (24 * 3600 * 1000L)))
+
+        // 3. 45 minutes before start -> "in 45m"
+        val rel45m = com.rudra.one.widget.data.CalendarHelper.formatRelativeTime(
+            startMs, endMs, isAllDay = false, nowMs = startMs - (45 * 60 * 1000L), is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("in 45m", rel45m)
+
+        // 4. 1 minute before start -> "in 1m"
+        val rel1m = com.rudra.one.widget.data.CalendarHelper.formatRelativeTime(
+            startMs, endMs, isAllDay = false, nowMs = startMs - (60 * 1000L), is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("in 1m", rel1m)
+
+        // 5. Ongoing (start <= now < end) -> "now"
+        val relOngoing = com.rudra.one.widget.data.CalendarHelper.formatRelativeTime(
+            startMs, endMs, isAllDay = false, nowMs = startMs + (10 * 60 * 1000L), is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("now", relOngoing)
+
+        // 6. At event end -> must disappear
+        assertEquals("Event must not be active once end is reached", false, com.rudra.one.widget.data.CalendarHelper.isEventActive(startMs, endMs, endMs))
+
+        // 7. After event end -> must disappear
+        assertEquals("Event must not be active after end", false, com.rudra.one.widget.data.CalendarHelper.isEventActive(startMs, endMs, endMs + 1000L))
+    }
+
+    @Test
+    fun testAllDayEventLifecycleAndDisappearance() {
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+
+        // All-day event for 2026-09-14 (Ganesh Chaturthi)
+        val ganeshUtcCal = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 14, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val rawBegin = ganeshUtcCal.timeInMillis
+        val rawEnd = rawBegin + (24 * 3600 * 1000L)
+
+        val (localStart, localEnd) = com.rudra.one.widget.data.CalendarHelper.resolveLocalWindow(
+            rawBegin, rawEnd, isAllDay = true, timeZone = timeZone
+        )
+
+        // Sept 14 00:00 IST to Sept 15 00:00 IST
+        val localCal = java.util.Calendar.getInstance(timeZone).apply { timeInMillis = localStart }
+        assertEquals(2026, localCal.get(java.util.Calendar.YEAR))
+        assertEquals(java.util.Calendar.SEPTEMBER, localCal.get(java.util.Calendar.MONTH))
+        assertEquals(14, localCal.get(java.util.Calendar.DAY_OF_MONTH))
+        assertEquals(0, localCal.get(java.util.Calendar.HOUR_OF_DAY))
+
+        // 24h before start is Sept 13 00:00 IST
+        val showStart = localStart - (24 * 3600 * 1000L)
+
+        // On Sept 12 (2 days before) -> not active
+        val sept12Ms = showStart - (10 * 3600 * 1000L)
+        assertEquals(false, com.rudra.one.widget.data.CalendarHelper.isEventActive(localStart, localEnd, sept12Ms))
+
+        // On Sept 13 (day before, within 24h) -> active, relative is "tomorrow"
+        val sept13Ms = showStart + (10 * 3600 * 1000L)
+        assertEquals(true, com.rudra.one.widget.data.CalendarHelper.isEventActive(localStart, localEnd, sept13Ms))
+        val relSept13 = com.rudra.one.widget.data.CalendarHelper.formatRelativeTime(
+            localStart, localEnd, isAllDay = true, nowMs = sept13Ms, is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("tomorrow", relSept13)
+
+        // On Sept 14 (day of event) -> active, relative is "today"
+        val sept14Ms = localStart + (12 * 3600 * 1000L)
+        assertEquals(true, com.rudra.one.widget.data.CalendarHelper.isEventActive(localStart, localEnd, sept14Ms))
+        val relSept14 = com.rudra.one.widget.data.CalendarHelper.formatRelativeTime(
+            localStart, localEnd, isAllDay = true, nowMs = sept14Ms, is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("today", relSept14)
+
+        // At midnight entering Sept 15 -> disappears!
+        assertEquals("All-day event must disappear when the day ends", false, com.rudra.one.widget.data.CalendarHelper.isEventActive(localStart, localEnd, localEnd))
+
+        // On Sept 15 (next day) -> not active
+        val sept15Ms = localEnd + (5 * 3600 * 1000L)
+        assertEquals(false, com.rudra.one.widget.data.CalendarHelper.isEventActive(localStart, localEnd, sept15Ms))
+    }
+
+    @Test
+    fun testMultipleEventsSameDayCounts() {
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val baseCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 7, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = baseCal.timeInMillis
+
+        // 10:00 AM now; events at 12:00 PM, 2:00 PM, and 4:00 PM on the same day
+        val event1 = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Standup",
+            begin = nowMs + (2 * 3600 * 1000L),
+            end = nowMs + (3 * 3600 * 1000L),
+            isAllDay = false
+        )
+        val event2 = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Design Sync",
+            begin = nowMs + (4 * 3600 * 1000L),
+            end = nowMs + (5 * 3600 * 1000L),
+            isAllDay = false
+        )
+        val event3 = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Wrap-up",
+            begin = nowMs + (6 * 3600 * 1000L),
+            end = nowMs + (7 * 3600 * 1000L),
+            isAllDay = false
+        )
+
+        val result = com.rudra.one.widget.data.CalendarHelper.filterEligibleEvents(
+            listOf(event1, event2, event3),
+            nowMs,
+            timeZone
+        )
+
+        org.junit.Assert.assertNotNull(result)
+        assertEquals("Standup", result!!.title)
+        assertEquals(2, result.additionalCount)
+    }
+
+    @Test
+    fun testGlanceCacheRefreshDecisionLogic() {
+        val nowMs = 1757250000000L
+
+        // 1. Initial state (never fetched)
+        GlanceCache.memoryCalendarFetchedAt = 0L
+        assertEquals(true, GlanceCache.shouldRefreshCalendar(nowMs))
+
+        // 2. Active event within window, freshly fetched
+        val activeEvent = com.rudra.one.widget.data.CalendarEventDetails(
+            title = "Standup",
+            startMs = nowMs + (10 * 60 * 1000L),
+            endMs = nowMs + (40 * 60 * 1000L),
+            isAllDay = false,
+            additionalCount = 0
+        )
+        GlanceCache.memoryEvent = activeEvent
+        GlanceCache.memoryCalendarFetchedAt = nowMs
+        assertEquals("Recently fetched active event should not require immediate refresh", false, GlanceCache.shouldRefreshCalendar(nowMs + 60_000L))
+
+        // 3. Current event just finished (now >= endMs) -> must refresh immediately!
+        assertEquals("When current event ends, shouldRefreshCalendar must return true to fetch next event", true, GlanceCache.shouldRefreshCalendar(activeEvent.endMs))
+
+        // 4. Empty agenda (no event) after 5 minutes -> should re-check
+        GlanceCache.memoryEvent = null
+        GlanceCache.memoryCalendarFetchedAt = nowMs
+        assertEquals("Empty calendar should re-check after 5 minutes", true, GlanceCache.shouldRefreshCalendar(nowMs + (5 * 60 * 1000L) + 10L))
+    }
 }

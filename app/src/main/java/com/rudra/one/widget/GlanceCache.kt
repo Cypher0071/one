@@ -1,23 +1,29 @@
 package com.rudra.one.widget
 
 import android.content.Context
+import android.text.format.DateFormat
 import com.rudra.one.widget.data.AgendaItem
+import com.rudra.one.widget.data.CalendarEventDetails
+import com.rudra.one.widget.data.CalendarHelper
 import com.rudra.one.widget.data.WeatherHelper
 import com.rudra.one.widget.data.WeatherInfo
 
 /**
  * Process-death-safe cache so plug/unplug never waits on the network or
- * calendar provider. Weather is reused for 10 minutes; agenda for 5.
+ * calendar provider. Weather is reused for 10 minutes; calendar event timing
+ * is evaluated dynamically against the 24hr pre-window and exact end boundary.
  */
 internal object GlanceCache {
     private const val PREFS = "glance_cache"
     private const val WEATHER_TTL_MS = 10 * 60 * 1000L
-    private const val AGENDA_TTL_MS = 5 * 60 * 1000L
+    private const val CALENDAR_EMPTY_REFRESH_MS = 5 * 60 * 1000L
+    private const val CALENDAR_STALE_REFRESH_MS = 15 * 60 * 1000L
 
     @Volatile var memoryWeather: WeatherInfo? = null
     @Volatile var memoryWeatherAt: Long = 0L
-    @Volatile var memoryAgenda: AgendaItem? = null
-    @Volatile var memoryAgendaAt: Long = 0L
+
+    @Volatile var memoryEvent: CalendarEventDetails? = null
+    @Volatile var memoryCalendarFetchedAt: Long = 0L
 
     fun weather(context: Context, now: Long = System.currentTimeMillis()): WeatherInfo {
         memoryWeather?.let { cached ->
@@ -53,37 +59,107 @@ internal object GlanceCache {
             .apply()
     }
 
-    fun agenda(context: Context, now: Long = System.currentTimeMillis()): AgendaItem? {
-        memoryAgenda?.let { cached ->
-            if (now - memoryAgendaAt < AGENDA_TTL_MS) return cached
+    fun shouldRefreshCalendar(now: Long = System.currentTimeMillis()): Boolean {
+        if (memoryCalendarFetchedAt == 0L) return true
+        val event = memoryEvent
+        if (event == null) {
+            return (now - memoryCalendarFetchedAt) >= CALENDAR_EMPTY_REFRESH_MS
         }
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        val at = prefs.getLong("agenda_at", 0L)
-        val title = prefs.getString("agenda_title", null)
-        if (title.isNullOrEmpty() || now - at >= AGENDA_TTL_MS) return memoryAgenda
-        val item = AgendaItem(
-            title = title,
-            relativeTime = prefs.getString("agenda_when", "") ?: "",
-            additionalCount = prefs.getInt("agenda_extra", 0)
+        // If event just ended, trigger immediate refresh for the next upcoming event
+        if (now >= event.endMs) return true
+        return (now - memoryCalendarFetchedAt) >= CALENDAR_STALE_REFRESH_MS
+    }
+
+    fun agenda(context: Context, now: Long = System.currentTimeMillis()): AgendaItem? {
+        var event = memoryEvent
+        if (event == null && memoryCalendarFetchedAt == 0L) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val title = prefs.getString("agenda_title", null)
+            val endMs = prefs.getLong("agenda_end", 0L)
+            if (!title.isNullOrEmpty() && endMs > now) {
+                event = CalendarEventDetails(
+                    title = title,
+                    startMs = prefs.getLong("agenda_start", 0L),
+                    endMs = endMs,
+                    isAllDay = prefs.getBoolean("agenda_allday", false),
+                    additionalCount = prefs.getInt("agenda_extra", 0)
+                )
+                memoryEvent = event
+                memoryCalendarFetchedAt = prefs.getLong("agenda_fetched_at", now)
+            }
+        }
+
+        if (event == null) return null
+
+        // 1. If event has ended, disappear immediately
+        if (now >= event.endMs) {
+            memoryEvent = null
+            clearPrefsAgenda(context)
+            return null
+        }
+
+        // 2. If event starts > 24hr ahead, do not show yet
+        val showStartMs = event.startMs - CalendarHelper.PRE_EVENT_WINDOW_MS
+        if (now < showStartMs) {
+            return null
+        }
+
+        // 3. Dynamically evaluate relative time so countdown ticks fresh every minute
+        val is24 = try {
+            DateFormat.is24HourFormat(context)
+        } catch (_: Exception) {
+            false
+        }
+        val relTime = CalendarHelper.formatRelativeTime(
+            startMs = event.startMs,
+            endMs = event.endMs,
+            isAllDay = event.isAllDay,
+            nowMs = now,
+            is24Hour = is24
         )
-        memoryAgenda = item
-        memoryAgendaAt = at
-        return item
+
+        return AgendaItem(
+            title = event.title,
+            relativeTime = relTime,
+            additionalCount = event.additionalCount
+        )
+    }
+
+    fun putEvent(context: Context, details: CalendarEventDetails?) {
+        val now = System.currentTimeMillis()
+        memoryEvent = details
+        memoryCalendarFetchedAt = now
+        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong("agenda_fetched_at", now)
+        if (details == null) {
+            editor.remove("agenda_title")
+                .remove("agenda_start")
+                .remove("agenda_end")
+                .remove("agenda_allday")
+                .remove("agenda_extra")
+        } else {
+            editor.putString("agenda_title", details.title)
+                .putLong("agenda_start", details.startMs)
+                .putLong("agenda_end", details.endMs)
+                .putBoolean("agenda_allday", details.isAllDay)
+                .putInt("agenda_extra", details.additionalCount)
+        }
+        editor.apply()
     }
 
     fun putAgenda(context: Context, item: AgendaItem?) {
-        val now = System.currentTimeMillis()
-        memoryAgenda = item
-        memoryAgendaAt = now
-        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putLong("agenda_at", now)
         if (item == null) {
-            editor.remove("agenda_title").remove("agenda_when").remove("agenda_extra")
-        } else {
-            editor.putString("agenda_title", item.title)
-                .putString("agenda_when", item.relativeTime)
-                .putInt("agenda_extra", item.additionalCount)
+            putEvent(context, null)
         }
-        editor.apply()
+    }
+
+    private fun clearPrefsAgenda(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .remove("agenda_title")
+            .remove("agenda_start")
+            .remove("agenda_end")
+            .remove("agenda_allday")
+            .remove("agenda_extra")
+            .apply()
     }
 }
