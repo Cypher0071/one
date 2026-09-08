@@ -11,14 +11,22 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
+import android.provider.CalendarContract
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.rudra.one.MainActivity
 import com.rudra.one.R
 import com.rudra.one.widget.data.BatteryHelper
+import com.rudra.one.widget.data.CalendarHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -33,13 +41,14 @@ import kotlinx.coroutines.launch
  *
  * Keeps the application process in FOREGROUND_SERVICE priority, preventing ColorOS / Realme UI
  * process freezing (cgroups freezer). Maintains a sub-second coroutine ticker loop aligned with
- * the top of every minute, alongside live battery, screen-on, and charger event listeners.
+ * the top of every minute, alongside live battery, screen-on, charger, and calendar event listeners.
  */
 class NiagaraGlanceService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var tickerJob: Job? = null
     private var internalReceiver: BroadcastReceiver? = null
+    private var calendarObserver: ContentObserver? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -54,6 +63,7 @@ class NiagaraGlanceService : Service() {
         }
         startForegroundWithNotification()
         registerInternalReceiver()
+        registerCalendarObserver()
         startTicker()
     }
 
@@ -64,6 +74,7 @@ class NiagaraGlanceService : Service() {
             return START_NOT_STICKY
         }
         // Force an immediate refresh on service start
+        registerCalendarObserver()
         NiagaraGlanceWidgetReceiver.pushFast(this, force = true)
         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this)
         startTicker()
@@ -76,6 +87,7 @@ class NiagaraGlanceService : Service() {
         tickerJob?.cancel()
         serviceScope.cancel()
         unregisterInternalReceiver()
+        unregisterCalendarObserver()
         try {
             if (wakeLock?.isHeld == true) wakeLock?.release()
         } catch (_: Exception) {
@@ -172,6 +184,14 @@ class NiagaraGlanceService : Service() {
                 } catch (_: Exception) {
                 }
 
+                if (GlanceCache.shouldRefreshCalendar(nextMinuteMs)) {
+                    try {
+                        val details = CalendarHelper.getNextEventDetails(this@NiagaraGlanceService, nextMinuteMs)
+                        GlanceCache.putEvent(this@NiagaraGlanceService, details)
+                    } catch (_: Exception) {
+                    }
+                }
+
                 delay(delayMs)
 
                 // Push clock update instantly at the top of the minute
@@ -255,6 +275,43 @@ class NiagaraGlanceService : Service() {
         } catch (_: Exception) {
         } finally {
             internalReceiver = null
+        }
+    }
+
+    private fun registerCalendarObserver() {
+        if (calendarObserver != null) return
+        if (ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.READ_CALENDAR
+            ) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean, uri: Uri?) {
+                super.onChange(selfChange, uri)
+                NiagaraGlanceWidgetReceiver.refreshCalendar(this@NiagaraGlanceService)
+            }
+        }
+        try {
+            contentResolver.registerContentObserver(
+                CalendarContract.Events.CONTENT_URI,
+                true,
+                observer
+            )
+            calendarObserver = observer
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    private fun unregisterCalendarObserver() {
+        val observer = calendarObserver ?: return
+        try {
+            contentResolver.unregisterContentObserver(observer)
+        } catch (_: Exception) {
+        } finally {
+            calendarObserver = null
         }
     }
 

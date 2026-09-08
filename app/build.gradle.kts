@@ -45,6 +45,8 @@ android {
             val keystoreFile = file("keystore/release.jks")
             if (keystoreFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
+            } else {
+                signingConfig = signingConfigs.getByName("debug")
             }
         }
         debug {
