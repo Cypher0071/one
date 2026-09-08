@@ -15,7 +15,9 @@ class OneApp : Application() {
         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this)
         NiagaraGlanceService.startIfWidgetsExist(this)
         if (ScreenTimeoutHelper.isTileActive(this)) {
-            ScreenTimeoutHelper.ensureActiveSession(this)
+            // App cold start can run in the background (e.g. after boot): re-assert the
+            // setting + alarm, but never start the foreground service from here.
+            ScreenTimeoutHelper.ensureActiveSession(this, allowServiceStart = false)
         }
     }
 }

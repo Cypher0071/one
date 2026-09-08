@@ -24,4 +24,25 @@
     <string name="screen_timeout_card_desc">Required to toggle 30-minute screen timeout directly from your Quick Settings panel.</string>
     <string name="permission_write_settings_title">Modify System Settings</string>
     <string name="permission_write_settings_desc">Required to change your phone\'s screen timeout directly from the Quick Settings tile.</string>
+
+    <!-- Screen Timeout in-app control card -->
+    <string name="screen_timeout_control_title">Keep Screen Awake (30 min)</string>
+    <string name="screen_timeout_control_desc">Temporarily extends Auto screen off to 30 minutes (Realme max), then restores your previous value. Works from here or the Quick Settings tile.</string>
+    <string name="screen_timeout_status_active">Active • %1$s left</string>
+    <string name="screen_timeout_status_inactive">Off • screen sleeps after %1$s</string>
+    <string name="screen_timeout_btn_start">Keep Awake 30 min</string>
+    <string name="screen_timeout_btn_stop">Turn Off</string>
+    <string name="screen_timeout_btn_add_tile">Add Tile to Quick Settings</string>
+    <string name="screen_timeout_need_permission">Grant “Modify system settings” above first.</string>
+    <string name="screen_timeout_tile_added">Tile added to Quick Settings.</string>
+    <string name="screen_timeout_tile_exists">Tile is already added.</string>
+    <string name="screen_timeout_tile_denied">Tile request denied. Open Quick Settings → edit (pencil) → drag “Screen Timeout” in manually.</string>
+    <string name="screen_timeout_tile_manual">Open Quick Settings → tap edit (pencil) → drag “Screen Timeout” into your tiles.</string>
+
+    <!-- Stay-awake foreground service -->
+    <string name="stay_awake_notif_title">Screen staying awake</string>
+    <string name="stay_awake_notif_text">Display on for %1$s. Tap Turn off to restore.</string>
+    <string name="stay_awake_notif_action">Turn off</string>
+    <string name="stay_awake_channel_name">Keep screen awake</string>
+    <string name="stay_awake_channel_desc">Shows while the 30-minute keep-awake session is active.</string>
 </resources>

@@ -10,7 +10,6 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
-    <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
@@ -105,6 +104,15 @@
         </service>
 
         <service
+            android:name=".timeout.ScreenStayAwakeService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keep screen awake for a user-started 30-minute session (Quick Settings tile or in-app toggle)" />
+        </service>
+
+        <service
             android:name=".service.ScreenTimeoutTileService"
             android:icon="@drawable/ic_screen_timeout"
             android:label="@string/tile_screen_timeout_label"
@@ -115,13 +123,26 @@
             </intent-filter>
         </service>
 
+        <!-- App-private auto-expire alarm. Explicit PendingIntent still reaches a
+             non-exported receiver, and this stops other apps killing the session. -->
         <receiver
             android:name=".timeout.ScreenTimeoutReceiver"
-            android:exported="true">
+            android:exported="false">
             <intent-filter>
                 <action android:name="com.rudra.one.timeout.ACTION_TIMEOUT_EXPIRED" />
+            </intent-filter>
+        </receiver>
+
+        <!-- Implicit boot broadcasts require an exported receiver. Never starts the
+             foreground service here (background-start restriction on Android 12+). -->
+        <receiver
+            android:name=".timeout.ScreenTimeoutBootReceiver"
+            android:exported="true">
+            <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
 

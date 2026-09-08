@@ -8,24 +8,29 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
-import android.os.PowerManager
 import android.provider.Settings
 import android.service.quicksettings.TileService
 import android.util.Log
+import com.rudra.one.service.ScreenTimeoutTileService
 
 /**
  * Helper object managing screen timeout values, formatting, cycling, and system settings interaction.
  *
- * Implements robust OEM compatibility for ColorOS / Realme UI (and other aggressive battery managers):
- * - Explicit active state tracking in SharedPreferences (avoids premature reversion to off state).
- * - Automatic clamping detection & OEM tolerance fallback (e.g. 10m clamping on ColorOS).
- * - Hardware WakeLock holding during active 30m session so screen physically stays awake.
- * - AlarmManager auto-expiration to cleanly restore original timeout after 30 minutes.
+ * Realme UI 7 / ColorOS (Oppo/Realme/OnePlus) facts that shape this implementation:
+ * - Display & brightness > Auto screen off ladder is 15s, 30s, 1m, 2m, 5m, 10m, 30m (30m max).
+ *   Writing Settings.System.SCREEN_OFF_TIMEOUT with WRITE_SETTINGS is the supported path.
+ * - The setting can be silently reverted by Battery Saver / power management, so the active
+ *   session is re-asserted (throttled) from TileService/ContentObserver/receivers.
+ * - The physical keep-awake guarantee is owned by [ScreenStayAwakeService] (a foreground
+ *   service holding SCREEN_BRIGHT_WAKE_LOCK). A TileService process is SystemUI-bound and
+ *   killable once the QS panel closes, so it must never own the WakeLock itself.
  */
 object ScreenTimeoutHelper {
     private const val TAG = "ScreenTimeoutHelper"
-    private const val TILE_SERVICE_CLASS_NAME = "com.rudra.one.service.ScreenTimeoutTileService"
     private const val REQUEST_CODE_AUTO_EXPIRE = 8842
+
+    /** Minimum interval between OEM-revert re-assert writes (avoids observe->write storms). */
+    private const val REASSERT_DEBOUNCE_MS = 3_000L
 
     const val TIMEOUT_15S = 15_000
     const val TIMEOUT_30S = 30_000
@@ -33,7 +38,8 @@ object ScreenTimeoutHelper {
     const val TIMEOUT_30M = 1_800_000
 
     /**
-     * Fallback timeout to restore if no original timeout was saved or if the original was 30m.
+     * Fallback timeout to restore if no original timeout was saved (e.g. fresh install where
+     * the session was started while the system was already at 30m).
      */
     const val DEFAULT_FALLBACK_TIMEOUT = TIMEOUT_30S
 
@@ -44,12 +50,19 @@ object ScreenTimeoutHelper {
     const val KEY_ACTUAL_TIMEOUT = "tile_actual_timeout"
 
     /**
+     * True when this session actually changed Settings.System (i.e. an original value was
+     * captured). When false, deactivate() must leave the system setting untouched instead of
+     * downgrading a genuine user 30m default to 30s.
+     */
+    const val KEY_SETTING_CHANGED = "tile_changed_setting"
+
+    /**
      * Presets list with only 30m after removing 15s and 30s.
      */
     val PRESET_TIMEOUTS = listOf(TIMEOUT_30M)
 
     @Volatile
-    private var wakeLock: PowerManager.WakeLock? = null
+    private var lastReassertAtMs: Long = 0L
 
     /**
      * Check if the app has permission to write system settings (WRITE_SETTINGS).
@@ -128,14 +141,15 @@ object ScreenTimeoutHelper {
 
     /**
      * Set the system screen off timeout in milliseconds.
-     * Returns true if successfully updated, false otherwise.
+     * Returns true only if the value was verified via read-back; this keeps callers honest
+     * on OEMs that clamp or reject the requested value.
      */
     fun setTimeout(context: Context, timeoutMs: Int): Boolean {
         if (!hasWriteSettingsPermission(context)) {
             Log.w(TAG, "Cannot set timeout: WRITE_SETTINGS permission not granted")
             return false
         }
-        val success = try {
+        val putSuccess = try {
             Settings.System.putInt(
                 context.contentResolver,
                 Settings.System.SCREEN_OFF_TIMEOUT,
@@ -147,13 +161,14 @@ object ScreenTimeoutHelper {
         }
 
         val readBack = getCurrentTimeout(context)
-        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$success")
+        val verified = putSuccess && readBack == timeoutMs
+        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, verified=$verified")
 
-        if (success) {
+        if (verified) {
             notifyTileService(context)
         }
 
-        return success
+        return verified
     }
 
     /**
@@ -163,7 +178,7 @@ object ScreenTimeoutHelper {
         try {
             TileService.requestListeningState(
                 context,
-                ComponentName(context, TILE_SERVICE_CLASS_NAME)
+                ComponentName(context, ScreenTimeoutTileService::class.java)
             )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to request tile listening state", e)
@@ -173,29 +188,36 @@ object ScreenTimeoutHelper {
     /**
      * Saves the original screen timeout before toggling to 30m.
      * Only saves if the tile is not already active, valid, and not extended.
+     * Records [KEY_SETTING_CHANGED] so deactivate() knows a restore is owed.
      */
     fun saveOriginalTimeout(context: Context, timeoutMs: Int) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val isAlreadyActive = prefs.getBoolean(KEY_TILE_ACTIVE, false)
-        if (!isAlreadyActive && timeoutMs > 0 && !is30mActive(timeoutMs)) {
+        if (!isAlreadyActive && timeoutMs > 0 && !isExtendedTimeout(timeoutMs)) {
             prefs.edit()
                 .putInt(KEY_ORIGINAL_TIMEOUT, timeoutMs)
+                .putBoolean(KEY_SETTING_CHANGED, true)
                 .commit()
         }
     }
 
     /**
+     * Saved original timeout, or null when this session never changed the system setting
+     * (e.g. system was already at 30m when activated).
+     */
+    fun getSavedOriginalOrNull(context: Context): Int? {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_SETTING_CHANGED, false)) return null
+        val saved = prefs.getInt(KEY_ORIGINAL_TIMEOUT, -1)
+        return if (saved > 0) saved else null
+    }
+
+    /**
      * Retrieves the saved original timeout, falling back to [DEFAULT_FALLBACK_TIMEOUT] (30s)
-     * if not found, invalid, or equal to 30m.
+     * if not found or invalid. Prefer [getSavedOriginalOrNull] for restore decisions.
      */
     fun getOriginalTimeout(context: Context): Int {
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val saved = prefs.getInt(KEY_ORIGINAL_TIMEOUT, -1)
-        return if (saved > 0 && saved != TIMEOUT_30M && saved !in 1_790_000..1_810_000) {
-            saved
-        } else {
-            DEFAULT_FALLBACK_TIMEOUT
-        }
+        return getSavedOriginalOrNull(context) ?: DEFAULT_FALLBACK_TIMEOUT
     }
 
     /**
@@ -205,6 +227,7 @@ object ScreenTimeoutHelper {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_ORIGINAL_TIMEOUT)
+            .putBoolean(KEY_SETTING_CHANGED, false)
             .commit()
     }
 
@@ -234,15 +257,14 @@ object ScreenTimeoutHelper {
 
     /**
      * Checks if the 30m tile session is currently active according to persistent state.
-     * If active but expired (> 30m elapsed), automatically restores original timeout and deactivates.
+     * This is intentionally prefs-driven (not system-driven): a user whose genuine system
+     * default is 30m must still see an Inactive tile until they start a session.
+     * If active but expired (> 30m elapsed), automatically restores and deactivates.
      */
     fun isTileActive(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val isActive = prefs.getBoolean(KEY_TILE_ACTIVE, false)
-        if (!isActive) {
-            val current = getCurrentTimeout(context)
-            return is30mActive(current)
-        }
+        if (!isActive) return false
 
         val activatedAt = prefs.getLong(KEY_ACTIVATED_AT, 0L)
         if (activatedAt <= 0L) {
@@ -279,14 +301,29 @@ object ScreenTimeoutHelper {
      * Activates 30-minute stay awake mode:
      * 1. Captures current timeout as original timeout (if not already extended).
      * 2. Sets persistent active flag and timestamp.
-     * 3. Acquires screen WakeLock for 30 minutes to physically guarantee display stays awake.
+     * 3. Starts [ScreenStayAwakeService] (foreground service owning the WakeLock) when
+     *    [manageService] is true (user-visible entry points only; never from boot/receivers).
      * 4. Schedules AlarmManager auto-expiration for 30 minutes.
      * 5. Sets system SCREEN_OFF_TIMEOUT with ColorOS clamping detection and OEM fallback.
+     *
+     * @return the actually-applied timeout (30m, or clamped 10m on restrictive OEMs).
      */
-    fun activate(context: Context): Int {
+    fun activate(context: Context, manageService: Boolean = true): Int {
+        // Already active (e.g. double-tap): just ensure everything is intact.
+        if (isTileActive(context)) {
+            ensureActiveSession(context, allowServiceStart = manageService)
+            return getActualAppliedTimeout(context)
+        }
+
         val currentTimeout = getCurrentTimeout(context)
-        if (currentTimeout > 0 && !is30mActive(currentTimeout)) {
+        if (currentTimeout > 0 && !isExtendedTimeout(currentTimeout)) {
             saveOriginalTimeout(context, currentTimeout)
+        } else {
+            // System already extended: nothing to restore later.
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_SETTING_CHANGED, false)
+                .commit()
         }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -295,58 +332,73 @@ object ScreenTimeoutHelper {
             .putLong(KEY_ACTIVATED_AT, System.currentTimeMillis())
             .commit()
 
-        // Acquire hardware WakeLock for 30 minutes to guarantee display stays on
-        acquireWakeLock(context, TIMEOUT_30M.toLong())
-
-        // Schedule auto-expire exact alarm
+        // Schedule auto-expire exact alarm (inexact fallback when permission is missing).
         scheduleAutoExpireAlarm(context, TIMEOUT_30M.toLong())
 
-        // Attempt system setting write with clamping & fallback
+        // Start the foreground keep-awake service before touching the setting so the
+        // physical guarantee exists even if the Settings write is throttled.
+        if (manageService) {
+            startStayAwakeService(context)
+        }
+
+        // Attempt system setting write with clamping & fallback.
         var appliedTimeout = TIMEOUT_30M
         if (hasWriteSettingsPermission(context)) {
-            setTimeout(context, TIMEOUT_30M)
-            val readBack = getCurrentTimeout(context)
-            if (readBack in 590_000..610_000) {
-                Log.i(TAG, "ColorOS/OEM clamped SCREEN_OFF_TIMEOUT to 10m ($readBack ms)")
-                appliedTimeout = readBack
-            } else if (readBack != TIMEOUT_30M && readBack !in 1_790_000..1_810_000) {
-                Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M); falling back to 10m ($TIMEOUT_10M)")
-                setTimeout(context, TIMEOUT_10M)
-                val fallbackReadBack = getCurrentTimeout(context)
-                appliedTimeout = if (fallbackReadBack in 590_000..610_000) fallbackReadBack else TIMEOUT_30M
+            if (setTimeout(context, TIMEOUT_30M)) {
+                appliedTimeout = TIMEOUT_30M
+            } else {
+                val readBack = getCurrentTimeout(context)
+                if (readBack in 590_000..610_000) {
+                    Log.i(TAG, "ColorOS/OEM clamped SCREEN_OFF_TIMEOUT to 10m ($readBack ms)")
+                    appliedTimeout = readBack
+                } else {
+                    Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack); falling back to 10m ($TIMEOUT_10M)")
+                    appliedTimeout = if (setTimeout(context, TIMEOUT_10M)) {
+                        TIMEOUT_10M
+                    } else {
+                        // Neither write verified: keep whatever the system actually holds so
+                        // the tile, prefs, and toast never claim a value that isn't real.
+                        getCurrentTimeout(context).takeIf { it > 0 } ?: TIMEOUT_30M
+                    }
+                }
             }
         }
         prefs.edit().putInt(KEY_ACTUAL_TIMEOUT, appliedTimeout).commit()
 
         notifyTileService(context)
-        return TIMEOUT_30M
+        return appliedTimeout
     }
 
     /**
      * Deactivates 30-minute stay awake mode:
      * 1. Clears persistent active flags.
-     * 2. Releases hardware WakeLock.
+     * 2. Stops the keep-awake foreground service (releases its WakeLock).
      * 3. Cancels auto-expire alarm.
-     * 4. Restores user's original screen timeout.
+     * 4. Restores user's original screen timeout, but only if this session changed it.
+     *
+     * @return the restored timeout, or the untouched current timeout when nothing was changed.
      */
     fun deactivate(context: Context): Int {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val savedOriginal = getSavedOriginalOrNull(context)
         prefs.edit()
             .putBoolean(KEY_TILE_ACTIVE, false)
             .remove(KEY_ACTIVATED_AT)
             .remove(KEY_ACTUAL_TIMEOUT)
             .commit()
 
-        releaseWakeLock()
+        stopStayAwakeService(context)
         cancelAutoExpireAlarm(context)
 
-        val originalTimeout = getOriginalTimeout(context)
-        if (hasWriteSettingsPermission(context)) {
-            setTimeout(context, originalTimeout)
+        val restored: Int = if (savedOriginal != null && hasWriteSettingsPermission(context)) {
+            if (setTimeout(context, savedOriginal)) savedOriginal else getCurrentTimeout(context)
+        } else {
+            if (savedOriginal != null) savedOriginal else getCurrentTimeout(context)
         }
+        clearOriginalTimeout(context)
 
         notifyTileService(context)
-        return originalTimeout
+        return restored
     }
 
     /**
@@ -375,11 +427,11 @@ object ScreenTimeoutHelper {
 
     /**
      * Executes the toggle logic:
-     * - If currently active (persistent or system): deactivates and restores original timeout.
-     * - If currently inactive: activates 30m, acquires WakeLock, and updates system settings.
+     * - If currently active (persistent session): deactivates and restores original timeout.
+     * - If currently inactive: activates 30m, starts the keep-awake service, and updates settings.
      * Returns the new timeout in ms if successful, or null on failure.
      */
-    fun toggleTimeout(context: Context): Int? {
+    fun toggleTimeout(context: Context, manageService: Boolean = true): Int? {
         if (!hasWriteSettingsPermission(context)) {
             Log.w(TAG, "Cannot toggle timeout: WRITE_SETTINGS permission not granted")
             return null
@@ -388,7 +440,7 @@ object ScreenTimeoutHelper {
         return if (isTileActive(context)) {
             deactivate(context)
         } else {
-            activate(context)
+            activate(context, manageService)
         }
     }
 
@@ -437,56 +489,37 @@ object ScreenTimeoutHelper {
     }
 
     /**
-     * Acquires a screen WakeLock for [durationMs] to physically keep the screen awake.
+     * Starts the keep-awake foreground service. Must only be called from user-visible
+     * entry points (tile tap after unlock, in-app button, service action). Background
+     * callers (boot, app cold start, alarm receiver) must pass allowServiceStart=false
+     * and use [ensureActiveSession] instead, or the system throws
+     * ForegroundServiceStartNotAllowedException on Android 12+.
      */
-    @Synchronized
-    fun acquireWakeLock(context: Context, durationMs: Long = TIMEOUT_30M.toLong()) {
+    fun startStayAwakeService(context: Context) {
         try {
-            releaseWakeLock()
-            val pm = context.applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
-            @Suppress("DEPRECATION")
-            val lock = pm.newWakeLock(
-                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
-                "One:ScreenTimeoutWakeLock"
-            )
-            lock.setReferenceCounted(false)
-            lock.acquire(durationMs)
-            wakeLock = lock
-            Log.d(TAG, "Screen WakeLock acquired for ${durationMs}ms")
+            val app = context.applicationContext
+            val intent = Intent(app, ScreenStayAwakeService::class.java).apply {
+                action = ScreenStayAwakeService.ACTION_START
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                app.startForegroundService(intent)
+            } else {
+                app.startService(intent)
+            }
         } catch (e: Exception) {
-            Log.w(TAG, "Could not acquire screen WakeLock", e)
+            Log.w(TAG, "Could not start stay-awake service (setting-only mode)", e)
         }
     }
 
     /**
-     * Releases the active screen WakeLock if held.
+     * Stops the keep-awake foreground service. stopService is always safe, including
+     * from background contexts.
      */
-    @Synchronized
-    fun releaseWakeLock() {
+    fun stopStayAwakeService(context: Context) {
         try {
-            wakeLock?.let {
-                if (it.isHeld) {
-                    it.release()
-                    Log.d(TAG, "Screen WakeLock released")
-                }
-            }
+            context.applicationContext.stopService(Intent(context.applicationContext, ScreenStayAwakeService::class.java))
         } catch (e: Exception) {
-            Log.w(TAG, "Error releasing WakeLock", e)
-        } finally {
-            wakeLock = null
-        }
-    }
-
-    /**
-     * Re-acquires WakeLock for the remaining active duration if the process was restarted.
-     */
-    @Synchronized
-    fun ensureActiveWakeLock(context: Context) {
-        if (wakeLock == null || wakeLock?.isHeld != true) {
-            val remaining = getRemainingTimeMs(context)
-            if (remaining > 0) {
-                acquireWakeLock(context, remaining)
-            }
+            Log.w(TAG, "Could not stop stay-awake service", e)
         }
     }
 
@@ -533,12 +566,14 @@ object ScreenTimeoutHelper {
     /**
      * Validates and repairs active stay-awake state:
      * 1. Confirms session has not expired; deactivates if expired.
-     * 2. Re-acquires WakeLock if dropped.
-     * 3. Checks if ColorOS / OEM power management reverted SCREEN_OFF_TIMEOUT while panel was dismissed;
-     *    if reverted, re-asserts the extended timeout.
+     * 2. Re-attaches the keep-awake foreground service when [allowServiceStart] is true
+     *    (user-visible contexts only).
+     * 3. Checks if ColorOS / OEM power management reverted SCREEN_OFF_TIMEOUT while the panel
+     *    was dismissed; if reverted, re-asserts the extended timeout (throttled to
+     *    [REASSERT_DEBOUNCE_MS] to avoid observe->write storms).
      * 4. Ensures auto-expire alarm is scheduled for remaining session duration.
      */
-    fun ensureActiveSession(context: Context) {
+    fun ensureActiveSession(context: Context, allowServiceStart: Boolean = false) {
         if (!isTileActive(context)) return
         val remaining = getRemainingTimeMs(context)
         if (remaining <= 0) {
@@ -546,14 +581,22 @@ object ScreenTimeoutHelper {
             return
         }
 
-        ensureActiveWakeLock(context)
+        if (allowServiceStart && !ScreenStayAwakeService.isRunning) {
+            startStayAwakeService(context)
+        } else if (ScreenStayAwakeService.isRunning) {
+            ScreenStayAwakeService.refresh(context)
+        }
 
         if (hasWriteSettingsPermission(context)) {
-            val current = getCurrentTimeout(context)
-            val applied = getActualAppliedTimeout(context)
-            if (!isExtendedTimeout(current)) {
-                Log.i(TAG, "OEM reverted SCREEN_OFF_TIMEOUT to $current ms; re-asserting $applied ms")
-                setTimeout(context, applied)
+            val now = System.currentTimeMillis()
+            if (now - lastReassertAtMs >= REASSERT_DEBOUNCE_MS) {
+                val current = getCurrentTimeout(context)
+                val applied = getActualAppliedTimeout(context)
+                if (!isExtendedTimeout(current)) {
+                    Log.i(TAG, "OEM reverted SCREEN_OFF_TIMEOUT to $current ms; re-asserting $applied ms")
+                    lastReassertAtMs = now
+                    setTimeout(context, applied)
+                }
             }
         }
 

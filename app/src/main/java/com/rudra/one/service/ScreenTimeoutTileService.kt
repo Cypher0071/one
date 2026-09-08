@@ -19,6 +19,11 @@ import com.rudra.one.timeout.ScreenTimeoutHelper
 
 /**
  * Quick Settings Tile service that toggles 30-minute screen timeout on click.
+ *
+ * Realme UI 7 note: the Auto screen off ladder tops out at 30 minutes, so the tile
+ * toggles between the user's previous value and 30m. The physical keep-awake WakeLock
+ * is owned by the foreground [com.rudra.one.timeout.ScreenStayAwakeService], never here:
+ * this service is SystemUI-bound and dies with the QS panel.
  */
 class ScreenTimeoutTileService : TileService() {
 
@@ -32,7 +37,9 @@ class ScreenTimeoutTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()
-        ScreenTimeoutHelper.ensureActiveSession(this)
+        // Background context: re-assert setting + alarm, but never start the FGS here
+        // (ForegroundServiceStartNotAllowedException on Android 12+).
+        ScreenTimeoutHelper.ensureActiveSession(this, allowServiceStart = false)
         updateTileState()
         registerObserver()
     }
@@ -44,7 +51,17 @@ class ScreenTimeoutTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
+        // QS tiles are commonly tapped from the lock screen. Writing system settings and
+        // collapsing into Settings both misbehave behind the keyguard, so route through
+        // the system unlock challenge first (per TileService docs: isLocked/unlockAndRun).
+        if (isLocked) {
+            unlockAndRun { handleClick() }
+            return
+        }
+        handleClick()
+    }
 
+    private fun handleClick() {
         if (!ScreenTimeoutHelper.hasWriteSettingsPermission(this)) {
             Toast.makeText(
                 this,
@@ -57,18 +74,21 @@ class ScreenTimeoutTileService : TileService() {
         }
 
         val wasActive = ScreenTimeoutHelper.isTileActive(this)
-        val newTimeout = ScreenTimeoutHelper.toggleTimeout(this)
+        // User tap = foreground interaction: starting the keep-awake FGS is allowed here.
+        val newTimeout = ScreenTimeoutHelper.toggleTimeout(this, manageService = true)
 
         if (newTimeout != null) {
             updateTileState()
-            val message = if (!wasActive) {
-                val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.TIMEOUT_30M)
-                getString(R.string.screen_timeout_set_toast, verbose)
+            val verbose = if (!wasActive) {
+                ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.getActualAppliedTimeout(this))
             } else {
-                val verbose = ScreenTimeoutHelper.formatTimeoutVerbose(newTimeout)
-                getString(R.string.screen_timeout_set_toast, verbose)
+                ScreenTimeoutHelper.formatTimeoutVerbose(newTimeout)
             }
-            Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+            Toast.makeText(
+                this,
+                getString(R.string.screen_timeout_set_toast, verbose),
+                Toast.LENGTH_SHORT
+            ).show()
         } else {
             Toast.makeText(
                 this,
@@ -104,7 +124,10 @@ class ScreenTimeoutTileService : TileService() {
 
             if (isActive) {
                 tile.state = Tile.STATE_ACTIVE
-                val subtitle = ScreenTimeoutHelper.formatTimeout(ScreenTimeoutHelper.TIMEOUT_30M)
+                // Show the actually-applied value (30m, or clamped 10m on restrictive OEMs),
+                // never a hardcoded constant that might not match reality.
+                val applied = ScreenTimeoutHelper.getActualAppliedTimeout(this)
+                val subtitle = ScreenTimeoutHelper.formatTimeout(applied)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     tile.label = getString(R.string.tile_screen_timeout_label)
                     tile.subtitle = subtitle
@@ -113,8 +136,8 @@ class ScreenTimeoutTileService : TileService() {
                 }
                 tile.contentDescription = getString(R.string.tile_content_desc, subtitle)
 
-                // Ensure hardware WakeLock and alarm are intact if process was restarted
-                ScreenTimeoutHelper.ensureActiveSession(this)
+                // Ensure alarm is intact if the process was restarted (no FGS start here).
+                ScreenTimeoutHelper.ensureActiveSession(this, allowServiceStart = false)
             } else {
                 tile.state = Tile.STATE_INACTIVE
                 val timeout = overrideTimeout ?: currentSystemTimeout
@@ -144,13 +167,13 @@ class ScreenTimeoutTileService : TileService() {
                     }
                     updateTileState()
                 } else {
-                    // Tile is active: check if OEM power manager reverted system timeout while listening
-                    val current = ScreenTimeoutHelper.getCurrentTimeout(this@ScreenTimeoutTileService)
-                    if (!ScreenTimeoutHelper.isExtendedTimeout(current)) {
-                        val applied = ScreenTimeoutHelper.getActualAppliedTimeout(this@ScreenTimeoutTileService)
-                        Log.i(TAG, "OEM reverted SCREEN_OFF_TIMEOUT to $current ms during active session; restoring $applied ms")
-                        ScreenTimeoutHelper.setTimeout(this@ScreenTimeoutTileService, applied)
-                    }
+                    // Active session: let the throttled repair path decide whether the OEM
+                    // reverted the setting (avoids observe->write feedback storms).
+                    ScreenTimeoutHelper.ensureActiveSession(
+                        this@ScreenTimeoutTileService,
+                        allowServiceStart = false
+                    )
+                    updateTileState()
                 }
             }
         }

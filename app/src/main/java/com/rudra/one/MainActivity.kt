@@ -42,6 +42,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.content.Context
 import android.content.Intent
+import android.content.ComponentName
+import android.app.StatusBarManager
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
@@ -49,7 +52,11 @@ import android.provider.Settings
 import android.widget.Toast
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedButton
 import androidx.core.content.ContextCompat
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
+import com.rudra.one.service.ScreenTimeoutTileService
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -141,6 +148,32 @@ fun OneAppScreen() {
         mutableStateOf(ScreenTimeoutHelper.hasWriteSettingsPermission(context))
     }
 
+    var timeoutTick by remember { mutableStateOf(0) }
+    var isTimeoutActive by remember { mutableStateOf(false) }
+    var currentTimeoutMs by remember { mutableStateOf(ScreenTimeoutHelper.TIMEOUT_30S) }
+    var remainingMs by remember { mutableStateOf(0L) }
+
+    fun refreshTimeoutState() {
+        hasWriteSettingsPermission = ScreenTimeoutHelper.hasWriteSettingsPermission(context)
+        isTimeoutActive = ScreenTimeoutHelper.isTileActive(context)
+        currentTimeoutMs = ScreenTimeoutHelper.getCurrentTimeout(context)
+        remainingMs = ScreenTimeoutHelper.getRemainingTimeMs(context)
+    }
+
+    // Initial sync (runs once per composition entry).
+    LaunchedEffect(Unit) {
+        refreshTimeoutState()
+        while (true) {
+            delay(5_000)
+            timeoutTick++
+            if (ScreenTimeoutHelper.isTileActive(context)) {
+                refreshTimeoutState()
+            } else if (isTimeoutActive) {
+                refreshTimeoutState()
+            }
+        }
+    }
+
     // Settings-backed grants (battery optimization, exact alarms, write settings) have no
     // activity-result callback. Re-query everything on return so the cards
     // flip to Granted immediately (fixes stale Zero-Lag status).
@@ -176,6 +209,7 @@ fun OneAppScreen() {
                     true
                 }
                 hasWriteSettingsPermission = ScreenTimeoutHelper.hasWriteSettingsPermission(context)
+                refreshTimeoutState()
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -236,6 +270,81 @@ fun OneAppScreen() {
                 color = Color(0xFF9E9E9E),
                 modifier = Modifier.padding(top = 4.dp, bottom = 28.dp)
             )
+
+            // Screen Timeout control: the actual toggle (previously the feature was only
+            // reachable via a manually-added QS tile, so it looked dead out-of-box).
+            @Suppress("DEPRECATION")
+            ScreenTimeoutControlCard(
+                isActive = isTimeoutActive,
+                currentTimeoutMs = currentTimeoutMs,
+                remainingMs = remainingMs,
+                hasPermission = hasWriteSettingsPermission,
+                onToggleClick = {
+                    if (!ScreenTimeoutHelper.hasWriteSettingsPermission(context)) {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.screen_timeout_need_permission),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        ScreenTimeoutHelper.openWriteSettings(context)
+                    } else {
+                        if (ScreenTimeoutHelper.isTileActive(context)) {
+                            ScreenTimeoutHelper.deactivate(context)
+                        } else {
+                            ScreenTimeoutHelper.activate(context, manageService = true)
+                        }
+                        refreshTimeoutState()
+                    }
+                },
+                onAddTileClick = {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        try {
+                            val sbm = context.getSystemService(StatusBarManager::class.java)
+                            if (sbm == null) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.screen_timeout_tile_manual),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                sbm.requestAddTileService(
+                                    ComponentName(context, ScreenTimeoutTileService::class.java),
+                                    context.getString(R.string.tile_screen_timeout_label),
+                                    Icon.createWithResource(
+                                        context,
+                                        R.drawable.ic_screen_timeout
+                                    ),
+                                    ContextCompat.getMainExecutor(context)
+                                ) { result ->
+                                    val msg = when (result) {
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                                            context.getString(R.string.screen_timeout_tile_added)
+                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                                            context.getString(R.string.screen_timeout_tile_exists)
+                                        else ->
+                                            context.getString(R.string.screen_timeout_tile_denied)
+                                    }
+                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        } catch (_: Exception) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.screen_timeout_tile_manual),
+                                Toast.LENGTH_LONG
+                            ).show()
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.screen_timeout_tile_manual),
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            )
+
+            Spacer(modifier = Modifier.height(16.dp))
 
             // Screen Timeout Quick Settings Tile Permission Card
             PermissionCard(
@@ -352,6 +461,121 @@ fun OneAppScreen() {
                         lineHeight = 22.sp
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun ScreenTimeoutControlCard(
+    isActive: Boolean,
+    currentTimeoutMs: Int,
+    remainingMs: Long,
+    hasPermission: Boolean,
+    onToggleClick: () -> Unit,
+    onAddTileClick: () -> Unit
+) {
+    val context = LocalContext.current
+    val statusText = if (isActive) {
+        val mins = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+        context.getString(R.string.screen_timeout_status_active, "$mins min")
+    } else {
+        context.getString(
+            R.string.screen_timeout_status_inactive,
+            ScreenTimeoutHelper.formatTimeoutVerbose(currentTimeoutMs)
+        )
+    }
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = context.getString(R.string.screen_timeout_control_title),
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = WorkSans,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                )
+                Text(
+                    text = if (isActive) "Active" else "Off",
+                    fontSize = 13.sp,
+                    color = if (isActive) Color(0xFF4CAF50) else Color(0xFFFF9800),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.End
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            Text(
+                text = statusText,
+                fontSize = 13.sp,
+                color = Color.White
+            )
+
+            Spacer(modifier = Modifier.height(4.dp))
+
+            Text(
+                text = context.getString(R.string.screen_timeout_control_desc),
+                fontSize = 13.sp,
+                color = Color(0xFF9E9E9E)
+            )
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Button(
+                    onClick = onToggleClick,
+                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (isActive) {
+                            context.getString(R.string.screen_timeout_btn_stop)
+                        } else {
+                            context.getString(R.string.screen_timeout_btn_start)
+                        },
+                        color = Color.Black,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                OutlinedButton(
+                    onClick = onAddTileClick,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = context.getString(R.string.screen_timeout_btn_add_tile),
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold,
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            if (!hasPermission) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = context.getString(R.string.screen_timeout_need_permission),
+                    fontSize = 12.sp,
+                    color = Color(0xFFFF9800)
+                )
             }
         }
     }
