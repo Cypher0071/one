@@ -264,7 +264,7 @@ fun OneAppScreen() {
             )
 
             Text(
-                text = "Personal Super-App & Niagara Glance Widget",
+                text = "Personal Super-App",
                 fontSize = 15.sp,
                 fontFamily = WorkSans,
                 color = Color(0xFF9E9E9E),
@@ -535,38 +535,40 @@ fun ScreenTimeoutControlCard(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            Button(
+                onClick = onToggleClick,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                Button(
-                    onClick = onToggleClick,
-                    colors = ButtonDefaults.buttonColors(containerColor = Color.White),
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = if (isActive) {
-                            context.getString(R.string.screen_timeout_btn_stop)
-                        } else {
-                            context.getString(R.string.screen_timeout_btn_start)
-                        },
-                        color = Color.Black,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-                OutlinedButton(
-                    onClick = onAddTileClick,
-                    shape = RoundedCornerShape(8.dp),
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text(
-                        text = context.getString(R.string.screen_timeout_btn_add_tile),
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
-                    )
-                }
+                Text(
+                    text = if (isActive) {
+                        context.getString(R.string.screen_timeout_btn_stop)
+                    } else {
+                        context.getString(R.string.screen_timeout_btn_start)
+                    },
+                    color = Color.Black,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            OutlinedButton(
+                onClick = onAddTileClick,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = context.getString(R.string.screen_timeout_btn_add_tile),
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    textAlign = TextAlign.Center,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
 
             if (!hasPermission) {
