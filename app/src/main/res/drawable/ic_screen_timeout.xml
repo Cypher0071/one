@@ -3,16 +3,17 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Phone outline -->
+<!-- Minimal clock only: thin single ring + two hands. -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M17,1H7C5.9,1 5,1.9 5,3v18c0,1.1 0.9,2 2,2h10c1.1,0 2,-0.9 2,-2V3c0,-1.1 -0.9,-2 -2,-2zm0,18H7V5h10v14z" />
-    <!-- Clock circle inside screen -->
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M12,4a8,8 0 1 0 0,16a8,8 0 1 0 0,-16" />
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M12,8c-2.21,0 -4,1.79 -4,4s1.79,4 4,4 4,-1.79 4,-4 -1.79,-4 -4,-4zm0,7c-1.65,0 -3,-1.35 -3,-3s1.35,-3 3,-3 3,1.35 3,3 -1.35,3 -3,3z" />
-    <!-- Clock hands -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M11.5,9.5h1v2.5h2v1h-3z" />
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="1.5"
+        android:strokeLineCap="round"
+        android:pathData="M12,12v-5M12,12h3.5" />
 </vector>

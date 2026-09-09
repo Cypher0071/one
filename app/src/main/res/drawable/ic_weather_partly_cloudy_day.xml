@@ -7,7 +7,7 @@
         android:pathData="M8.5,4.5a3.5,3.5 0,1 1,0 7,3.5 3.5 0,0 1,0 -7z"
         android:fillColor="#FFA726" />
     <path
-        android:pathData="M8.5,1.5v1.5M8.5,13v1.5M2.5,8h1.5M14.5,8h1.5M4.26,3.76l1.06,1.06M11.68,11.18l1.06,1.06M4.26,12.24l1.06,-1.06M11.68,4.82l1.06,-1.06"
+        android:pathData="M8.5,1.5v1.5M8.5,13v1.5M2.5,8h1.5M13.5,8h1.5M4.26,3.76l1.06,1.06M11.33,10.83l1.06,1.06M4.26,12.24l1.06,-1.06M11.68,4.82l1.06,-1.06"
         android:strokeColor="#FFA726"
         android:strokeWidth="1.2" />
     <path
