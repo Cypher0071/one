@@ -688,5 +688,24 @@ class GlanceWidgetLogicTest {
         val initialXml = initialFile.readText()
         assertTrue("initial layout paddingStart must be 45dp to prevent drop shift", initialXml.contains("android:paddingStart=\"45dp\""))
     }
+
+    @Test
+    fun testClockRenderingPreservesFontMetricsDescent() {
+        val rendererFile = java.io.File("src/main/java/com/rudra/one/widget/GlanceRenderer.kt").let {
+            if (it.exists()) it else java.io.File("app/src/main/java/com/rudra/one/widget/GlanceRenderer.kt")
+        }
+        assertTrue("GlanceRenderer.kt must exist", rendererFile.exists())
+        val code = rendererFile.readText()
+
+        // Verify natural font metrics calculation is used
+        assertTrue("renderText must calculate height using font metrics descent - ascent",
+            code.contains("val fm = paint.fontMetrics") &&
+            code.contains("val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)") &&
+            code.contains("Canvas(bmp).drawText(text, 0f, -fm.ascent, paint)"))
+
+        // Regression guard: tightVertical must NOT be reintroduced to prevent row 2 collision
+        assertTrue("GlanceRenderer must not use tightVertical", !code.contains("tightVertical"))
+        assertTrue("GlanceRenderer must not strip clock descent via getTextBounds", !code.contains("getTextBounds"))
+    }
 }
 
