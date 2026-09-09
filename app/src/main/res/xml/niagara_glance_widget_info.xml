@@ -8,7 +8,8 @@
     android:targetCellHeight="2"
     android:updatePeriodMillis="1800000"
     android:initialLayout="@layout/widget_niagara_glance_initial"
-    android:previewLayout="@layout/widget_niagara_glance_initial"
+    android:previewImage="@drawable/widget_preview"
+    android:previewLayout="@layout/widget_niagara_glance_preview"
     android:description="@string/widget_description"
     android:resizeMode="horizontal|vertical"
     android:widgetCategory="home_screen" />

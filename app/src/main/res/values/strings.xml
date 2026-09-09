@@ -45,4 +45,11 @@
     <string name="stay_awake_notif_action">Turn off</string>
     <string name="stay_awake_channel_name">Keep screen awake</string>
     <string name="stay_awake_channel_desc">Shows while the 30-minute keep-awake session is active.</string>
+
+    <!-- Widget picker preview (static sample content, never shown at runtime) -->
+    <string name="widget_preview_clock" translatable="false">1:37</string>
+    <string name="widget_preview_date" translatable="false">Wed, 9 Sept</string>
+    <string name="widget_preview_battery" translatable="false">89%</string>
+    <string name="widget_preview_temp" translatable="false">27°</string>
+    <string name="widget_preview_agenda" translatable="false">Play · today</string>
 </resources>
