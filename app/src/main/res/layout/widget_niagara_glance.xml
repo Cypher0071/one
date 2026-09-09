@@ -9,7 +9,7 @@
     android:orientation="vertical"
     android:paddingStart="45dp"
     android:paddingTop="0dp"
-    android:paddingEnd="16dp"
+    android:paddingEnd="20dp"
     android:paddingBottom="0dp">
 
     <ImageView
@@ -21,10 +21,11 @@
         android:scaleType="fitStart" />
 
     <LinearLayout
+        android:id="@+id/glance_date_row"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="6.1dp"
-        android:layout_marginTop="2dp"
+        android:layout_marginStart="0dp"
+        android:layout_marginTop="16dp"
         android:gravity="center_vertical"
         android:orientation="horizontal">
 
@@ -40,15 +41,15 @@
             android:id="@+id/glance_battery_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="9dp"
+            android:layout_marginStart="10.35dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <ImageView
                 android:id="@+id/glance_battery_bolt"
-                android:layout_width="11dp"
-                android:layout_height="16.34dp"
-                android:layout_marginEnd="5dp"
+                android:layout_width="12.65dp"
+                android:layout_height="18.79dp"
+                android:layout_marginEnd="5.75dp"
                 android:adjustViewBounds="true"
                 android:contentDescription="@null"
                 android:scaleType="fitCenter"
@@ -67,15 +68,15 @@
             android:id="@+id/glance_weather_container"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginStart="14.6dp"
+            android:layout_marginStart="16.79dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 
             <ImageView
                 android:id="@+id/glance_weather_icon"
-                android:layout_width="16dp"
-                android:layout_height="16dp"
-                android:layout_marginEnd="6.24dp"
+                android:layout_width="18.4dp"
+                android:layout_height="18.4dp"
+                android:layout_marginEnd="7.18dp"
                 android:adjustViewBounds="true"
                 android:contentDescription="@null"
                 android:scaleType="fitCenter" />
@@ -94,8 +95,8 @@
         android:id="@+id/glance_agenda"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginStart="6.1dp"
-        android:layout_marginTop="4dp"
+        android:layout_marginStart="0dp"
+        android:layout_marginTop="4.6dp"
         android:adjustViewBounds="true"
         android:contentDescription="@null"
         android:scaleType="fitStart"

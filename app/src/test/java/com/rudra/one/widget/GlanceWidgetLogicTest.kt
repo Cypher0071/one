@@ -480,7 +480,7 @@ class GlanceWidgetLogicTest {
         val xml = file.readText()
         assertTrue("Root paddingTop must be 0dp for minimal vertical padding", xml.contains("android:paddingTop=\"0dp\""))
         assertTrue("Root paddingBottom must be 0dp for minimal vertical padding", xml.contains("android:paddingBottom=\"0dp\""))
-        assertTrue("glance_agenda marginTop must be 4dp for compact nesting", xml.contains("android:layout_marginTop=\"4dp\""))
+        assertTrue("glance_agenda marginTop must be 4.6dp for compact nesting", xml.contains("android:layout_marginTop=\"4.6dp\""))
     }
 
     @Test
@@ -506,25 +506,37 @@ class GlanceWidgetLogicTest {
 
     @Test
     fun testResolveClockSpWithoutAgenda() {
-        assertEquals(50f, GlanceRenderer.resolveClockSp(0, hasAgenda = false))
-        assertEquals(50f, GlanceRenderer.resolveClockSp(70, hasAgenda = false))
-        assertEquals(50f, GlanceRenderer.resolveClockSp(55, hasAgenda = false))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(50, hasAgenda = false))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(40, hasAgenda = false))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(0, hasAgenda = false))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(70, hasAgenda = false))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(55, hasAgenda = false))
+        assertEquals(51.7f, GlanceRenderer.resolveClockSp(50, hasAgenda = false))
+        assertEquals(51.7f, GlanceRenderer.resolveClockSp(40, hasAgenda = false))
     }
 
     @Test
     fun testResolveClockSpWithAgenda() {
-        // Default 1-cell slot (0dp) with agenda must use 38sp so 3 rows fit cleanly
-        assertEquals(38f, GlanceRenderer.resolveClockSp(0, hasAgenda = true))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(70, hasAgenda = true))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(65, hasAgenda = true))
-        // Ultra-tight manual resize (<= 61dp) uses 30sp
-        assertEquals(30f, GlanceRenderer.resolveClockSp(60, hasAgenda = true))
-        assertEquals(30f, GlanceRenderer.resolveClockSp(50, hasAgenda = true))
-        // Ample vertical space (>= 80dp) uses full 50sp
-        assertEquals(50f, GlanceRenderer.resolveClockSp(80, hasAgenda = true))
-        assertEquals(50f, GlanceRenderer.resolveClockSp(120, hasAgenda = true))
+        // Default 1-cell slot (0dp) with agenda must use 1x 50sp so 3 rows match 2-row height
+        assertEquals(50f, GlanceRenderer.resolveClockSp(0, hasAgenda = true))
+        assertEquals(50f, GlanceRenderer.resolveClockSp(70, hasAgenda = true))
+        assertEquals(50f, GlanceRenderer.resolveClockSp(65, hasAgenda = true))
+        // Ultra-tight manual resize (<= 61dp) uses 40.8sp
+        assertEquals(40.8f, GlanceRenderer.resolveClockSp(60, hasAgenda = true))
+        assertEquals(40.8f, GlanceRenderer.resolveClockSp(50, hasAgenda = true))
+        // Ample vertical space (>= 80dp) uses full 68sp
+        assertEquals(68f, GlanceRenderer.resolveClockSp(80, hasAgenda = true))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(120, hasAgenda = true))
+    }
+
+    @Test
+    fun testResolveRowSpStepsDownTo1xWithAgenda() {
+        assertEquals(18.4f, GlanceRenderer.resolveRowSp(false))
+        assertEquals(16f, GlanceRenderer.resolveRowSp(true))
+    }
+
+    @Test
+    fun testAgendaDateTopMarginKeepsStackHeightSeamless() {
+        assertEquals(16f, GlanceRenderer.resolveDateTopMarginDp(false))
+        assertEquals(10f, GlanceRenderer.resolveDateTopMarginDp(true))
     }
 
     @Test

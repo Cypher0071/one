@@ -47,14 +47,34 @@ internal data class GlanceSnapshot(
 )
 
 internal object GlanceRenderer {
-    const val CLOCK_SP = 50f
-    const val CLOCK_COMPACT_SP = 38f
-    const val CLOCK_ULTRA_COMPACT_SP = 30f
+    const val CLOCK_SP = 68f
+    const val CLOCK_COMPACT_SP = 51.7f
+    const val CLOCK_ULTRA_COMPACT_SP = 40.8f
+    /** 1x clock used when the agenda row is visible: 3 rows then match the 2-row height. */
+    const val CLOCK_AGENDA_SP = 50f
     private const val CLOCK_TRACKING = 0.04f
-    private const val ROW_SP = 16f
-    private const val ICON_DP = 16
-    private const val BOLT_W_DP = 11f
-    private const val BOLT_H_DP = 16.34f
+    private const val ROW_SP = 18.4f
+    /** 1x row text used when the agenda row is visible (original size). */
+    private const val ROW_SP_AGENDA = 16f
+    private const val ICON_DP = 18.4f
+    private const val BOLT_W_DP = 12.65f
+    private const val BOLT_H_DP = 18.79f
+    // Static XML geometry is the no-agenda default; agenda overrides (API 31+) below.
+    private const val DATE_TOP_MARGIN_DP = 16f
+    private const val DATE_TOP_MARGIN_AGENDA_DP = 10f
+    private const val BATTERY_START_MARGIN_DP = 10.35f
+    private const val BATTERY_START_MARGIN_AGENDA_DP = 9f
+    private const val WEATHER_START_MARGIN_DP = 16.79f
+    private const val WEATHER_START_MARGIN_AGENDA_DP = 14.6f
+    private const val AGENDA_TOP_MARGIN_DP = 4.6f
+    private const val AGENDA_TOP_MARGIN_AGENDA_DP = 4f
+    private const val BOLT_END_MARGIN_DP = 5.75f
+    private const val BOLT_END_MARGIN_AGENDA_DP = 5f
+    private const val WEATHER_ICON_END_MARGIN_DP = 7.18f
+    private const val WEATHER_ICON_END_MARGIN_AGENDA_DP = 6.24f
+    private const val ICON_AGENDA_DP = 16f
+    private const val BOLT_W_AGENDA_DP = 11f
+    private const val BOLT_H_AGENDA_DP = 16.34f
     private const val TEXT_COLOR = 0xFFFFFFFF.toInt()
 
     @Volatile private var clockFace: Typeface? = null
@@ -78,23 +98,35 @@ internal object GlanceRenderer {
     @Volatile private var cachedAgendaBmp: Bitmap? = null
 
     @Volatile var lastClockSp: Float = CLOCK_SP
+    @Volatile private var lastHadAgendaRow: Boolean? = null
     private val clockBmpCache = java.util.concurrent.ConcurrentHashMap<Pair<String, Float>, Bitmap>()
 
     fun resolveClockSp(allocatedHeightDp: Int, hasAgenda: Boolean): Float {
         return if (hasAgenda) {
             when {
                 allocatedHeightDp in 1..61 -> CLOCK_ULTRA_COMPACT_SP
-                allocatedHeightDp in 62..79 -> CLOCK_COMPACT_SP
+                allocatedHeightDp in 62..79 -> CLOCK_AGENDA_SP
                 allocatedHeightDp >= 80 -> CLOCK_SP
-                else -> CLOCK_COMPACT_SP // Default 1-cell slot (allocatedHeightDp == 0) with agenda
+                else -> CLOCK_AGENDA_SP // Default 1-cell slot: 1x clock keeps 3 rows at 2-row height
             }
         } else {
             when {
                 allocatedHeightDp in 1..52 -> CLOCK_COMPACT_SP
-                else -> CLOCK_SP // Default 1-cell slot without agenda has plenty of room for 50sp
+                else -> CLOCK_SP // Default 1-cell slot without agenda has plenty of room for 68sp
             }
         }
     }
+
+    /**
+     * Row text size. Steps down to 1x when the agenda row is visible so the
+     * 3-row stack fits the fixed host cell without resizing.
+     */
+    fun resolveRowSp(hasAgendaRow: Boolean): Float =
+        if (hasAgendaRow) ROW_SP_AGENDA else ROW_SP
+
+    /** Date-row top margin: tighter when the agenda row is visible (seamless height). */
+    fun resolveDateTopMarginDp(hasAgendaRow: Boolean): Float =
+        if (hasAgendaRow) DATE_TOP_MARGIN_AGENDA_DP else DATE_TOP_MARGIN_DP
 
     fun resolveEffectiveHeight(minH: Int, maxH: Int): Int {
         return when {
@@ -115,13 +147,13 @@ internal object GlanceRenderer {
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val key = Pair(timeStr, targetSp)
         if (!clockBmpCache.containsKey(key)) {
-            val bmp = renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING)
+            val bmp = cropClockInk(renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING))
             clockBmpCache[key] = bmp
         }
         if (targetSp != CLOCK_SP) {
             val key50 = Pair(timeStr, CLOCK_SP)
             if (!clockBmpCache.containsKey(key50)) {
-                val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING)
+                val bmp = cropClockInk(renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING))
                 clockBmpCache[key50] = bmp
             }
         }
@@ -162,12 +194,29 @@ internal object GlanceRenderer {
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
 
-        val targetClockSp = resolveClockSp(maxAllocatedHeightDp, snap.agenda != null)
+        val agenda = snap.agenda
+        val showAgenda = agenda != null && agenda.title.isNotEmpty() && agenda.relativeTime.isNotEmpty()
+
+        val targetClockSp = resolveClockSp(maxAllocatedHeightDp, showAgenda)
         lastClockSp = targetClockSp
+        val rowSp = resolveRowSp(showAgenda)
+
+        // Row bitmaps are cached per text; a size step (agenda in/out) invalidates them once.
+        if (lastHadAgendaRow != null && lastHadAgendaRow != showAgenda) {
+            cachedDateText = null
+            cachedDateBmp = null
+            cachedBatteryText = null
+            cachedBatteryBmp = null
+            cachedWeatherText = null
+            cachedWeatherBmp = null
+            cachedAgendaText = null
+            cachedAgendaBmp = null
+        }
+        lastHadAgendaRow = showAgenda
 
         val clockKey = Pair(snap.time, targetClockSp)
         val clockBmp = clockBmpCache[clockKey] ?: run {
-            val bmp = renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING)
+            val bmp = cropClockInk(renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING))
             clockBmpCache[clockKey] = bmp
             bmp
         }
@@ -176,7 +225,7 @@ internal object GlanceRenderer {
         val dateBmp = if (cachedDateText == snap.date && cachedDateBmp != null) {
             cachedDateBmp!!
         } else {
-            val bmp = renderText(context, snap.date, ROW_SP, rowTf)
+            val bmp = cropLeadingColumns(renderText(context, snap.date, rowSp, rowTf))
             cachedDateText = snap.date
             cachedDateBmp = bmp
             bmp
@@ -187,7 +236,7 @@ internal object GlanceRenderer {
         val batteryBmp = if (cachedBatteryText == batteryText && cachedBatteryBmp != null) {
             cachedBatteryBmp!!
         } else {
-            val bmp = renderText(context, batteryText, ROW_SP, rowTf)
+            val bmp = cropLeadingColumns(renderText(context, batteryText, rowSp, rowTf))
             cachedBatteryText = batteryText
             cachedBatteryBmp = bmp
             bmp
@@ -198,7 +247,7 @@ internal object GlanceRenderer {
         val tempBmp = if (cachedWeatherText == tempText && cachedWeatherBmp != null) {
             cachedWeatherBmp!!
         } else {
-            val bmp = renderText(context, tempText, ROW_SP, rowTf)
+            val bmp = cropLeadingColumns(renderText(context, tempText, rowSp, rowTf))
             cachedWeatherText = tempText
             cachedWeatherBmp = bmp
             bmp
@@ -209,7 +258,7 @@ internal object GlanceRenderer {
         val iconBmp = if (cachedWeatherIconRes == iconRes && cachedWeatherIconBmp != null) {
             cachedWeatherIconBmp!!
         } else {
-            val bmp = drawableBitmap(context, iconRes, ICON_DP.toFloat(), ICON_DP.toFloat())
+            val bmp = drawableBitmap(context, iconRes, ICON_DP, ICON_DP)
             cachedWeatherIconRes = iconRes
             cachedWeatherIconBmp = bmp
             bmp
@@ -226,14 +275,13 @@ internal object GlanceRenderer {
             views.setViewVisibility(R.id.glance_battery_bolt, View.GONE)
         }
 
-        val agenda = snap.agenda
-        if (agenda != null && agenda.title.isNotEmpty() && agenda.relativeTime.isNotEmpty()) {
-            val extra = if (agenda.additionalCount > 0) " +${agenda.additionalCount}" else ""
+        if (showAgenda) {
+            val extra = if (agenda!!.additionalCount > 0) " +${agenda.additionalCount}" else ""
             val agendaText = "${agenda.title} · ${agenda.relativeTime}$extra"
             val agendaBmp = if (cachedAgendaText == agendaText && cachedAgendaBmp != null) {
                 cachedAgendaBmp!!
             } else {
-                val bmp = renderText(context, agendaText, ROW_SP, rowTf)
+                val bmp = cropLeadingColumns(renderText(context, agendaText, rowSp, rowTf))
                 cachedAgendaText = agendaText
                 cachedAgendaBmp = bmp
                 bmp
@@ -247,7 +295,50 @@ internal object GlanceRenderer {
         }
 
         bindClicks(context, views)
+        applyAdaptiveGeometry(views, showAgenda)
         return views
+    }
+
+    /**
+     * Steps row geometry down to 1x when the agenda row is visible so the
+     * 3-row stack matches the 2-row height inside Niagara's fixed cell.
+     * Needs API 31 (setViewLayoutMargin/Width/Height); older hosts keep the
+     * static no-agenda XML geometry, which still lays out correctly.
+     */
+    private fun applyAdaptiveGeometry(views: RemoteViews, showAgenda: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val dip = TypedValue.COMPLEX_UNIT_DIP
+        views.setViewLayoutMargin(
+            R.id.glance_date_row, RemoteViews.MARGIN_TOP,
+            resolveDateTopMarginDp(showAgenda), dip
+        )
+        views.setViewLayoutMargin(
+            R.id.glance_battery_container, RemoteViews.MARGIN_START,
+            if (showAgenda) BATTERY_START_MARGIN_AGENDA_DP else BATTERY_START_MARGIN_DP, dip
+        )
+        views.setViewLayoutMargin(
+            R.id.glance_weather_container, RemoteViews.MARGIN_START,
+            if (showAgenda) WEATHER_START_MARGIN_AGENDA_DP else WEATHER_START_MARGIN_DP, dip
+        )
+        val iconDp = if (showAgenda) ICON_AGENDA_DP else ICON_DP
+        views.setViewLayoutWidth(R.id.glance_weather_icon, iconDp, dip)
+        views.setViewLayoutHeight(R.id.glance_weather_icon, iconDp, dip)
+        val boltW = if (showAgenda) BOLT_W_AGENDA_DP else BOLT_W_DP
+        val boltH = if (showAgenda) BOLT_H_AGENDA_DP else BOLT_H_DP
+        views.setViewLayoutWidth(R.id.glance_battery_bolt, boltW, dip)
+        views.setViewLayoutHeight(R.id.glance_battery_bolt, boltH, dip)
+        views.setViewLayoutMargin(
+            R.id.glance_battery_bolt, RemoteViews.MARGIN_END,
+            if (showAgenda) BOLT_END_MARGIN_AGENDA_DP else BOLT_END_MARGIN_DP, dip
+        )
+        views.setViewLayoutMargin(
+            R.id.glance_weather_icon, RemoteViews.MARGIN_END,
+            if (showAgenda) WEATHER_ICON_END_MARGIN_AGENDA_DP else WEATHER_ICON_END_MARGIN_DP, dip
+        )
+        views.setViewLayoutMargin(
+            R.id.glance_agenda, RemoteViews.MARGIN_TOP,
+            if (showAgenda) AGENDA_TOP_MARGIN_AGENDA_DP else AGENDA_TOP_MARGIN_DP, dip
+        )
     }
 
     private fun bindClicks(context: Context, views: RemoteViews) {
@@ -495,6 +586,93 @@ internal object GlanceRenderer {
         }
         // Do NOT cache fallback Typeface.SANS_SERIF so future renders retry loading the custom font
         return Typeface.SANS_SERIF
+    }
+
+    private const val INK_ALPHA_THRESHOLD = 8
+
+    /**
+     * Drops fully transparent columns on the bitmap's leading edge, keeping a
+     * 1px anti-alias pad. Applied to row texts so every string's ink starts at
+     * the same x no matter the first glyph's side bearing ("W" vs "M", "6" vs
+     * "1"). Trailing edge and height are preserved, so descenders ("p", "y")
+     * and chunk spacing can never clip.
+     */
+    private fun cropLeadingColumns(bmp: Bitmap, padPx: Int = 1): Bitmap {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 1 || h <= 0 || bmp.isRecycled) return bmp
+        val pixels = IntArray(w * h)
+        try {
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        } catch (_: Exception) {
+            return bmp
+        }
+        var firstInkX = 0
+        outer@ for (x in 0 until w) {
+            for (y in 0 until h) {
+                if ((pixels[y * w + x] ushr 24) > INK_ALPHA_THRESHOLD) break@outer
+            }
+            firstInkX = x + 1
+        }
+        if (firstInkX <= 0) return bmp
+        val x0 = (firstInkX - padPx).coerceAtLeast(0)
+        if (x0 <= 0) return bmp
+        return try {
+            Bitmap.createBitmap(bmp, x0, 0, w - x0, h)
+        } catch (_: Exception) {
+            bmp
+        }
+    }
+
+    /**
+     * Crops the clock bitmap to its ink on the leading, top and bottom edges
+     * (1px leading pad, 2px vertical pads). Clock strings are digits + colon
+     * only, so there are no descenders below the baseline and the large
+     * font-metric ascent/descent bands would otherwise render as ~17dp of
+     * dead space around the digits. Trailing edge is kept full.
+     */
+    private fun cropClockInk(bmp: Bitmap): Bitmap {
+        val w = bmp.width
+        val h = bmp.height
+        if (w <= 1 || h <= 0 || bmp.isRecycled) return bmp
+        val pixels = IntArray(w * h)
+        try {
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+        } catch (_: Exception) {
+            return bmp
+        }
+        var firstX = 0
+        outerX@ for (x in 0 until w) {
+            for (y in 0 until h) {
+                if ((pixels[y * w + x] ushr 24) > INK_ALPHA_THRESHOLD) break@outerX
+            }
+            firstX = x + 1
+        }
+        var firstY = 0
+        outerTop@ for (y in 0 until h) {
+            for (x in 0 until w) {
+                if ((pixels[y * w + x] ushr 24) > INK_ALPHA_THRESHOLD) break@outerTop
+            }
+            firstY = y + 1
+        }
+        var lastY = h - 1
+        outerBottom@ for (y in h - 1 downTo 0) {
+            for (x in 0 until w) {
+                if ((pixels[y * w + x] ushr 24) > INK_ALPHA_THRESHOLD) break@outerBottom
+            }
+            lastY = y - 1
+        }
+        if (firstX <= 0 && firstY <= 0 && lastY >= h - 1) return bmp
+        val x0 = (firstX - 1).coerceAtLeast(0)
+        val y0 = (firstY - 2).coerceAtLeast(0)
+        val y1 = (lastY + 3).coerceAtMost(h)
+        if (x0 <= 0 && y0 <= 0 && y1 >= h) return bmp
+        if (y1 - y0 <= 0 || w - x0 <= 0) return bmp
+        return try {
+            Bitmap.createBitmap(bmp, x0, y0, w - x0, y1 - y0)
+        } catch (_: Exception) {
+            bmp
+        }
     }
 
     private fun renderText(
