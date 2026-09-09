@@ -47,8 +47,9 @@ internal data class GlanceSnapshot(
 )
 
 internal object GlanceRenderer {
-    private const val CLOCK_SP = 50f
-    private const val CLOCK_COMPACT_SP = 38f
+    const val CLOCK_SP = 50f
+    const val CLOCK_COMPACT_SP = 38f
+    const val CLOCK_ULTRA_COMPACT_SP = 30f
     private const val CLOCK_TRACKING = 0.04f
     private const val ROW_SP = 16f
     private const val ICON_DP = 16
@@ -76,21 +77,61 @@ internal object GlanceRenderer {
     @Volatile private var cachedAgendaText: String? = null
     @Volatile private var cachedAgendaBmp: Bitmap? = null
 
-    @Volatile private var preRenderedTime: String? = null
-    @Volatile private var preRenderedClockSp: Float = CLOCK_SP
-    @Volatile private var preRenderedClockBmp: Bitmap? = null
+    @Volatile var lastClockSp: Float = CLOCK_SP
+    private val clockBmpCache = java.util.concurrent.ConcurrentHashMap<Pair<String, Float>, Bitmap>()
 
-    fun preRenderNextMinute(context: Context, nextMs: Long) {
+    fun resolveClockSp(allocatedHeightDp: Int, hasAgenda: Boolean): Float {
+        return if (hasAgenda) {
+            when {
+                allocatedHeightDp in 1..61 -> CLOCK_ULTRA_COMPACT_SP
+                allocatedHeightDp in 62..79 -> CLOCK_COMPACT_SP
+                allocatedHeightDp >= 80 -> CLOCK_SP
+                else -> CLOCK_COMPACT_SP // Default 1-cell slot (allocatedHeightDp == 0) with agenda
+            }
+        } else {
+            when {
+                allocatedHeightDp in 1..52 -> CLOCK_COMPACT_SP
+                else -> CLOCK_SP // Default 1-cell slot without agenda has plenty of room for 50sp
+            }
+        }
+    }
+
+    fun resolveEffectiveHeight(minH: Int, maxH: Int): Int {
+        return when {
+            minH in 1..350 && (maxH > 350 || maxH <= 0) -> minH
+            maxH in 1..350 -> maxH
+            minH in 1..350 -> minH
+            maxH > 0 -> maxH
+            minH > 0 -> minH
+            else -> 0
+        }
+    }
+
+    fun preRenderNextMinute(context: Context, nextMs: Long, targetSp: Float = lastClockSp) {
         val roundedMs = ((nextMs + 500L) / 1000L) * 1000L
         val now = Date(roundedMs)
         val timePattern = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
         val timeStr = SimpleDateFormat(timePattern, Locale.getDefault()).format(now)
-        if (preRenderedTime == timeStr && preRenderedClockBmp != null && preRenderedClockSp == CLOCK_SP) return
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
-        val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING, tightVertical = true)
-        preRenderedTime = timeStr
-        preRenderedClockSp = CLOCK_SP
-        preRenderedClockBmp = bmp
+        val key = Pair(timeStr, targetSp)
+        if (!clockBmpCache.containsKey(key)) {
+            val bmp = renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING, tightVertical = true)
+            clockBmpCache[key] = bmp
+        }
+        if (targetSp != CLOCK_SP) {
+            val key50 = Pair(timeStr, CLOCK_SP)
+            if (!clockBmpCache.containsKey(key50)) {
+                val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING, tightVertical = true)
+                clockBmpCache[key50] = bmp
+            }
+        }
+        if (clockBmpCache.size > 8) {
+            val iterator = clockBmpCache.keys.iterator()
+            while (iterator.hasNext()) {
+                val (t, _) = iterator.next()
+                if (t != timeStr) iterator.remove()
+            }
+        }
     }
 
     fun snapshot(
@@ -121,16 +162,13 @@ internal object GlanceRenderer {
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
 
-        val isConstrained = maxAllocatedHeightDp in 1..74 && snap.agenda != null
-        val targetClockSp = if (isConstrained) CLOCK_COMPACT_SP else CLOCK_SP
+        val targetClockSp = resolveClockSp(maxAllocatedHeightDp, snap.agenda != null)
+        lastClockSp = targetClockSp
 
-        val clockBmp = if (preRenderedTime == snap.time && preRenderedClockBmp != null && preRenderedClockSp == targetClockSp) {
-            preRenderedClockBmp!!
-        } else {
+        val clockKey = Pair(snap.time, targetClockSp)
+        val clockBmp = clockBmpCache[clockKey] ?: run {
             val bmp = renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING, tightVertical = true)
-            preRenderedTime = snap.time
-            preRenderedClockSp = targetClockSp
-            preRenderedClockBmp = bmp
+            clockBmpCache[clockKey] = bmp
             bmp
         }
         views.setImageViewBitmap(R.id.glance_clock, clockBmp)
@@ -482,12 +520,12 @@ internal object GlanceRenderer {
         }
         val width = ceil(paint.measureText(text)).toInt().coerceAtLeast(1)
         if (tightVertical) {
-            val bounds = android.graphics.Rect()
-            paint.getTextBounds(text, 0, text.length, bounds)
+            val refBounds = android.graphics.Rect()
+            paint.getTextBounds("0123456789:", 0, 11, refBounds)
             val pad = ceil(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, context.resources.displayMetrics)).toInt()
-            val height = (bounds.height() + pad * 2).coerceAtLeast(1)
+            val height = (refBounds.height() + pad * 2).coerceAtLeast(1)
             val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            Canvas(bmp).drawText(text, 0f, (-bounds.top + pad).toFloat(), paint)
+            Canvas(bmp).drawText(text, 0f, (-refBounds.top + pad).toFloat(), paint)
             return bmp
         } else {
             val fm = paint.fontMetrics

@@ -493,4 +493,56 @@ class GlanceWidgetLogicTest {
         assertTrue("widget_preview.png must exist in drawable-nodpi", file.exists())
         assertTrue("widget_preview.png must not be empty", file.length() > 5000L)
     }
+
+    @Test
+    fun testResolveClockSpWithoutAgenda() {
+        assertEquals(50f, GlanceRenderer.resolveClockSp(0, hasAgenda = false))
+        assertEquals(50f, GlanceRenderer.resolveClockSp(70, hasAgenda = false))
+        assertEquals(50f, GlanceRenderer.resolveClockSp(55, hasAgenda = false))
+        assertEquals(38f, GlanceRenderer.resolveClockSp(50, hasAgenda = false))
+        assertEquals(38f, GlanceRenderer.resolveClockSp(40, hasAgenda = false))
+    }
+
+    @Test
+    fun testResolveClockSpWithAgenda() {
+        // Default 1-cell slot (0dp) with agenda must use 38sp so 3 rows fit cleanly
+        assertEquals(38f, GlanceRenderer.resolveClockSp(0, hasAgenda = true))
+        assertEquals(38f, GlanceRenderer.resolveClockSp(70, hasAgenda = true))
+        assertEquals(38f, GlanceRenderer.resolveClockSp(65, hasAgenda = true))
+        // Ultra-tight manual resize (<= 61dp) uses 30sp
+        assertEquals(30f, GlanceRenderer.resolveClockSp(60, hasAgenda = true))
+        assertEquals(30f, GlanceRenderer.resolveClockSp(50, hasAgenda = true))
+        // Ample vertical space (>= 80dp) uses full 50sp
+        assertEquals(50f, GlanceRenderer.resolveClockSp(80, hasAgenda = true))
+        assertEquals(50f, GlanceRenderer.resolveClockSp(120, hasAgenda = true))
+    }
+
+    @Test
+    fun testEffectiveWidgetHeightCalculation() {
+        // Both minH and maxH equal
+        assertEquals(65, GlanceRenderer.resolveEffectiveHeight(65, 65))
+
+        // maxH is screen height (> 350dp), minH is actual widget height
+        assertEquals(60, GlanceRenderer.resolveEffectiveHeight(60, 850))
+
+        // Only minH set (maxH = 0)
+        assertEquals(72, GlanceRenderer.resolveEffectiveHeight(72, 0))
+
+        // Only maxH set (minH = 0)
+        assertEquals(68, GlanceRenderer.resolveEffectiveHeight(0, 68))
+
+        // Neither set
+        assertEquals(0, GlanceRenderer.resolveEffectiveHeight(0, 0))
+    }
+
+    @Test
+    fun testPreviewLayoutNoArtificialPadding() {
+        val file = java.io.File("src/main/res/layout/widget_niagara_glance_preview.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance_preview.xml")
+        }
+        assertTrue("widget_niagara_glance_preview.xml must exist", file.exists())
+        val xml = file.readText()
+        assertTrue("Preview layout must not have padding attribute", !xml.contains("android:padding=\""))
+        assertTrue("Preview layout ImageView must match parent width", xml.contains("android:layout_width=\"match_parent\""))
+    }
 }

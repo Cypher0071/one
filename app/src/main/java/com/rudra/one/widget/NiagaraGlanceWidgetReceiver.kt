@@ -168,13 +168,39 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             for (id in ids) {
                 try {
                     val options = mgr.getAppWidgetOptions(id)
-                    val maxH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0) ?: 0
-                    val views = GlanceRenderer.build(app, snap, maxH)
+                    val effectiveH = getEffectiveWidgetHeightDp(options)
+                    val views = GlanceRenderer.build(app, snap, effectiveH)
                     mgr.updateAppWidget(id, views)
                 } catch (e: Exception) {
                     e.printStackTrace()
                 }
             }
+        }
+
+        fun getEffectiveWidgetHeightDp(options: Bundle?): Int {
+            if (options == null) return 0
+            val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
+            val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val sizes = try {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, android.util.SizeF::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        options.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+                if (!sizes.isNullOrEmpty()) {
+                    val portraitSize = sizes.minByOrNull { it.width } ?: sizes.first()
+                    val h = portraitSize.height.toInt()
+                    if (h > 0) return h
+                }
+            }
+
+            return GlanceRenderer.resolveEffectiveHeight(minH, maxH)
         }
 
         @Suppress("UNUSED_PARAMETER")
