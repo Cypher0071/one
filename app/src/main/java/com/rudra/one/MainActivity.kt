@@ -84,6 +84,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         NiagaraGlanceService.startIfWidgetsExist(this)
+        // Re-register the calendar observer (it is skipped while permission is
+        // denied) and pull the latest event: returning from the Calendar app
+        // after adding "Play" must show it immediately, not after the 5-min poll.
+        NiagaraGlanceWidgetReceiver.refreshCalendar(this)
         NiagaraGlanceWidgetReceiver.pushFast(this, force = true)
     }
 }
@@ -181,10 +185,17 @@ fun OneAppScreen() {
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                hasCalendarPermission = ContextCompat.checkSelfPermission(
+                val calendarGranted = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.READ_CALENDAR
                 ) == PackageManager.PERMISSION_GRANTED
+                // Calendar granted via Settings (no activity-result callback):
+                // re-register observer + pull event immediately.
+                if (calendarGranted && !hasCalendarPermission) {
+                    NiagaraGlanceService.startIfWidgetsExist(context)
+                    NiagaraGlanceWidgetReceiver.refreshCalendar(context)
+                }
+                hasCalendarPermission = calendarGranted
                 hasLocationPermission = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.ACCESS_COARSE_LOCATION
@@ -229,7 +240,10 @@ fun OneAppScreen() {
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasCalendarPermission = isGranted
-        // Agenda can now be read: push it to the widget immediately.
+        // Agenda can now be read: re-register the ContentObserver (skipped while
+        // denied) and pull the event immediately, bypassing the empty-cache TTL.
+        NiagaraGlanceService.startIfWidgetsExist(context)
+        NiagaraGlanceWidgetReceiver.refreshCalendar(context)
         NiagaraGlanceWidgetReceiver.updateAllWidgets(context)
     }
 

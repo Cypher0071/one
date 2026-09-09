@@ -2,9 +2,11 @@ package com.rudra.one.widget
 
 import com.rudra.one.widget.data.AgendaItem
 import com.rudra.one.widget.data.BatteryHelper
+import com.rudra.one.widget.data.CalendarHelper
 import com.rudra.one.widget.data.WeatherInfo
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -364,5 +366,84 @@ class GlanceWidgetLogicTest {
         GlanceCache.memoryEvent = null
         GlanceCache.memoryCalendarFetchedAt = nowMs
         assertEquals("Empty calendar should re-check after 5 minutes", true, GlanceCache.shouldRefreshCalendar(nowMs + (5 * 60 * 1000L) + 10L))
+    }
+
+    @Test
+    fun testInstanceSelectionKeepsNullStatusEvents() {
+        // Regression: `STATUS != ?` drops NULL rows (plain guest-less "Play" event).
+        val (selection, args) = CalendarHelper.buildInstanceSelection()
+        assertTrue(
+            "Selection must allow NULL status so guest-less events are kept: $selection",
+            selection.contains("IS NULL")
+        )
+        // Both canceled + declined placeholders still present
+        assertEquals(2, args.size)
+        // Canceled + declined values still filtered
+        assertEquals(
+            android.provider.CalendarContract.Instances.STATUS_CANCELED.toString(),
+            args[0]
+        )
+        assertEquals(
+            android.provider.CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED.toString(),
+            args[1]
+        )
+    }
+
+    @Test
+    fun testPlayAllDayEventShowsTodayAt137amIST() {
+        // Exact user scenario: all-day "Play" on Wed 9 Sept, widget at 1:37am IST.
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val nowCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 9, 1, 37, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = nowCal.timeInMillis
+
+        // All-day Sept 9 stored as UTC midnight -> UTC midnight next day.
+        val utcBegin = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 9, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val utcEnd = utcBegin + (24 * 3600 * 1000L)
+
+        val play = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Play",
+            begin = utcBegin,
+            end = utcEnd,
+            isAllDay = true
+        )
+        val result = CalendarHelper.filterEligibleEvents(listOf(play), nowMs, timeZone)
+        org.junit.Assert.assertNotNull("Play all-day event must be visible at 1:37am IST", result)
+        assertEquals("Play", result!!.title)
+        val rel = CalendarHelper.formatRelativeTime(
+            result.startMs, result.endMs, isAllDay = true, nowMs = nowMs,
+            is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("today", rel)
+    }
+
+    @Test
+    fun testPlayTimedEventLaterTodayShows() {
+        // Timed "Play" at 6pm today, seen at 1:37am: must show (within 24h window).
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val nowCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 9, 1, 37, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = nowCal.timeInMillis
+        val startCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 9, 18, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val startMs = startCal.timeInMillis
+        val endMs = startMs + (2 * 3600 * 1000L)
+
+        val play = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Play", begin = startMs, end = endMs, isAllDay = false
+        )
+        val result = CalendarHelper.filterEligibleEvents(listOf(play), nowMs, timeZone)
+        org.junit.Assert.assertNotNull("Play timed event later today must be visible", result)
+        assertEquals("Play", result!!.title)
+        assertTrue(CalendarHelper.isEventActive(startMs, endMs, nowMs))
     }
 }

@@ -11,7 +11,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.database.ContentObserver
 import android.net.Uri
@@ -22,7 +21,6 @@ import android.os.Looper
 import android.provider.CalendarContract
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
-import androidx.core.content.ContextCompat
 import com.rudra.one.MainActivity
 import com.rudra.one.R
 import com.rudra.one.widget.data.BatteryHelper
@@ -49,6 +47,7 @@ class NiagaraGlanceService : Service() {
     private var tickerJob: Job? = null
     private var internalReceiver: BroadcastReceiver? = null
     private var calendarObserver: ContentObserver? = null
+    private var lastCalendarRefreshMs: Long = 0L
     private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -186,8 +185,10 @@ class NiagaraGlanceService : Service() {
 
                 if (GlanceCache.shouldRefreshCalendar(nextMinuteMs)) {
                     try {
-                        val details = CalendarHelper.getNextEventDetails(this@NiagaraGlanceService, nextMinuteMs)
-                        GlanceCache.putEvent(this@NiagaraGlanceService, details)
+                        if (CalendarHelper.hasPermission(this@NiagaraGlanceService)) {
+                            val details = CalendarHelper.getNextEventDetails(this@NiagaraGlanceService, nextMinuteMs)
+                            GlanceCache.putEvent(this@NiagaraGlanceService, details)
+                        }
                     } catch (_: Exception) {
                     }
                 }
@@ -280,25 +281,36 @@ class NiagaraGlanceService : Service() {
 
     private fun registerCalendarObserver() {
         if (calendarObserver != null) return
-        if (ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.READ_CALENDAR
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!CalendarHelper.hasPermission(this)) {
             return
         }
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 super.onChange(selfChange, uri)
+                // Calendar sync bursts fire many onChange calls; debounce to one refresh.
+                val now = System.currentTimeMillis()
+                if (now - lastCalendarRefreshMs < 1000L) return
+                lastCalendarRefreshMs = now
                 NiagaraGlanceWidgetReceiver.refreshCalendar(this@NiagaraGlanceService)
+            }
+
+            override fun onChange(selfChange: Boolean, uri: Uri?, flags: Int) {
+                onChange(selfChange, uri)
             }
         }
         try {
-            contentResolver.registerContentObserver(
+            // Query reads Instances, but edits can notify Events / Attendees /
+            // Calendars / Instances independently (attendee response, recurring
+            // expansion, calendar delete, sync). Observe all four.
+            val uris = listOf(
                 CalendarContract.Events.CONTENT_URI,
-                true,
-                observer
+                CalendarContract.Instances.CONTENT_URI,
+                CalendarContract.Calendars.CONTENT_URI,
+                CalendarContract.Attendees.CONTENT_URI
             )
+            for (uri in uris) {
+                contentResolver.registerContentObserver(uri, true, observer)
+            }
             calendarObserver = observer
         } catch (e: Exception) {
             e.printStackTrace()

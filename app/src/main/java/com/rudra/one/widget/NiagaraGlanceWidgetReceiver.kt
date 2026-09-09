@@ -127,6 +127,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 val pendingResult = goAsync()
                 pushFull(context, pendingResult)
             }
+            Intent.ACTION_PROVIDER_CHANGED -> {
+                // Calendar provider changed (event added/edited/deleted) while the
+                // process was alive but the foreground-service observer was not
+                // (e.g. after reboot before service start). Refresh immediately.
+                scheduleMinuteAlarm(context)
+                NiagaraGlanceService.startIfWidgetsExist(context)
+                refreshCalendar(context)
+            }
         }
         super.onReceive(context, intent)
     }
@@ -211,12 +219,17 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     if (!GlanceCache.weatherFresh()) {
                         GlanceCache.putWeather(app, WeatherHelper.fetchWeather(app))
                     }
-                    val details = CalendarHelper.getNextEventDetails(app)
-                    GlanceCache.putEvent(app, details)
-                    mainHandler.post { pushFast(app) }
+                    // Do NOT overwrite the cached event when permission is denied:
+                    // getNextEventDetails() returns null in that case, which would
+                    // wipe the last-known event and extend the empty-cache TTL.
+                    if (CalendarHelper.hasPermission(app)) {
+                        val details = CalendarHelper.getNextEventDetails(app)
+                        GlanceCache.putEvent(app, details)
+                    }
+                    mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
                     e.printStackTrace()
-                    mainHandler.post { pushFast(app) }
+                    mainHandler.post { pushFast(app, force = true) }
                 } finally {
                     try {
                         pendingResult?.finish()
@@ -228,6 +241,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
         fun refreshCalendar(context: Context) {
             val app = context.applicationContext
+            if (!CalendarHelper.hasPermission(app)) return
             ioScope.launch {
                 try {
                     val details = CalendarHelper.getNextEventDetails(app)

@@ -37,6 +37,27 @@ data class RawCalendarEvent(
 object CalendarHelper {
     const val PRE_EVENT_WINDOW_MS = 24 * 60 * 60 * 1000L
 
+    fun hasPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(
+            context,
+            android.Manifest.permission.READ_CALENDAR
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    /**
+     * SQL filter for Instances: drops canceled + declined, keeps NULL status
+     * (plain guest-less events). Exposed for unit tests.
+     */
+    fun buildInstanceSelection(): Pair<String, Array<String>> {
+        val selection = "(${CalendarContract.Instances.STATUS} IS NULL OR ${CalendarContract.Instances.STATUS} != ?) AND " +
+            "(${CalendarContract.Instances.SELF_ATTENDEE_STATUS} IS NULL OR ${CalendarContract.Instances.SELF_ATTENDEE_STATUS} != ?)"
+        val args = arrayOf(
+            CalendarContract.Instances.STATUS_CANCELED.toString(),
+            CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED.toString()
+        )
+        return selection to args
+    }
+
     fun getNextEvent(context: Context, now: Long = System.currentTimeMillis()): AgendaItem? {
         val details = getNextEventDetails(context, now) ?: return null
         val is24 = android.text.format.DateFormat.is24HourFormat(context)
@@ -58,11 +79,7 @@ object CalendarHelper {
         context: Context,
         now: Long = System.currentTimeMillis()
     ): CalendarEventDetails? {
-        if (ContextCompat.checkSelfPermission(
-                context,
-                android.Manifest.permission.READ_CALENDAR
-            ) != PackageManager.PERMISSION_GRANTED
-        ) {
+        if (!hasPermission(context)) {
             return null
         }
 
@@ -83,12 +100,12 @@ object CalendarHelper {
             CalendarContract.Instances.SELF_ATTENDEE_STATUS
         )
 
-        // Filter out canceled and declined events
-        val selection = "(${CalendarContract.Instances.STATUS} != ?) AND (${CalendarContract.Instances.SELF_ATTENDEE_STATUS} != ?)"
-        val selectionArgs = arrayOf(
-            CalendarContract.Instances.STATUS_CANCELED.toString(),
-            CalendarContract.Attendees.ATTENDEE_STATUS_DECLINED.toString()
-        )
+        // Filter out canceled and declined events.
+        // NOTE: STATUS and SELF_ATTENDEE_STATUS are NULL for simple events with
+        // no guests / no explicit status (e.g. a plain "Play" event). In SQLite,
+        // `NULL != ?` evaluates to NULL (not TRUE) and would silently drop every
+        // such event, so NULLs must be explicitly allowed.
+        val (selection, selectionArgs) = buildInstanceSelection()
 
         var cursor: Cursor? = null
         val rawEvents = mutableListOf<RawCalendarEvent>()
