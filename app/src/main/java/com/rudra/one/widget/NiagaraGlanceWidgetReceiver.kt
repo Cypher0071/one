@@ -114,6 +114,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     }
                 }
             }
+            Intent.ACTION_PROVIDER_CHANGED,
             Intent.ACTION_USER_PRESENT,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,

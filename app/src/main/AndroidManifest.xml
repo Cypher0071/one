@@ -77,8 +77,13 @@
             android:name=".widget.NiagaraGlanceWidgetReceiver"
             android:label="@string/widget_name"
             android:exported="true">
+            <!-- AppWidget update broadcast: MUST NOT contain <data> or the system AppWidgetService
+                 fails intent matching and completely hides the widget from Niagara Launcher and widget pickers. -->
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <!-- General system & custom broadcasts (all carry null data URI) -->
+            <intent-filter>
                 <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
                 <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
                 <action android:name="android.intent.action.USER_PRESENT" />
@@ -88,9 +93,12 @@
                 <action android:name="android.intent.action.LOCALE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="com.rudra.one.widget.ACTION_FORCE_UPDATE" />
+            </intent-filter>
+            <!-- Calendar provider change broadcast: requires matching content URI -->
+            <intent-filter>
                 <action android:name="android.intent.action.PROVIDER_CHANGED" />
                 <data android:scheme="content" android:host="com.android.calendar" />
-                <action android:name="com.rudra.one.widget.ACTION_FORCE_UPDATE" />
             </intent-filter>
             <meta-data
                 android:name="android.appwidget.provider"

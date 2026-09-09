@@ -545,4 +545,99 @@ class GlanceWidgetLogicTest {
         assertTrue("Preview layout must not have padding attribute", !xml.contains("android:padding=\""))
         assertTrue("Preview layout ImageView must match parent width", xml.contains("android:layout_width=\"match_parent\""))
     }
+
+    @Test
+    fun testManifestAppWidgetUpdateIntentFilterHasNoDataConstraints() {
+        val file = java.io.File("src/main/AndroidManifest.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/AndroidManifest.xml")
+        }
+        assertTrue("AndroidManifest.xml must exist", file.exists())
+
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        val builder = factory.newDocumentBuilder()
+        val doc = builder.parse(file)
+
+        val receivers = doc.getElementsByTagName("receiver")
+        var widgetReceiverElem: org.w3c.dom.Element? = null
+        for (i in 0 until receivers.length) {
+            val elem = receivers.item(i) as org.w3c.dom.Element
+            if (elem.getAttribute("android:name") == ".widget.NiagaraGlanceWidgetReceiver") {
+                widgetReceiverElem = elem
+                break
+            }
+        }
+        assertTrue("NiagaraGlanceWidgetReceiver must be declared in AndroidManifest", widgetReceiverElem != null)
+        val receiver = widgetReceiverElem!!
+
+        // Verify meta-data for AppWidget provider
+        val metaDataList = receiver.getElementsByTagName("meta-data")
+        var hasProviderMeta = false
+        for (i in 0 until metaDataList.length) {
+            val meta = metaDataList.item(i) as org.w3c.dom.Element
+            if (meta.getAttribute("android:name") == "android.appwidget.provider" &&
+                meta.getAttribute("android:resource") == "@xml/niagara_glance_widget_info") {
+                hasProviderMeta = true
+                break
+            }
+        }
+        assertTrue("Receiver must declare android.appwidget.provider meta-data", hasProviderMeta)
+
+        // Find all intent-filters that are direct children of the receiver
+        val intentFilters = mutableListOf<org.w3c.dom.Element>()
+        val children = receiver.childNodes
+        for (i in 0 until children.length) {
+            val node = children.item(i)
+            if (node is org.w3c.dom.Element && node.nodeName == "intent-filter") {
+                intentFilters.add(node)
+            }
+        }
+        assertTrue("Receiver must have at least one intent-filter", intentFilters.isNotEmpty())
+
+        // Find filter containing APPWIDGET_UPDATE
+        val appWidgetFilters = intentFilters.filter { filter ->
+            val actions = filter.getElementsByTagName("action")
+            (0 until actions.length).any {
+                (actions.item(it) as org.w3c.dom.Element).getAttribute("android:name") == "android.appwidget.action.APPWIDGET_UPDATE"
+            }
+        }
+        assertEquals("There should be exactly one intent-filter for APPWIDGET_UPDATE", 1, appWidgetFilters.size)
+        val appWidgetFilter = appWidgetFilters[0]
+
+        // CRITICAL INVARIANT: APPWIDGET_UPDATE intent-filter MUST NOT have any <data> tags!
+        // Android IntentFilter data test: an Intent with no data URI only matches a filter
+        // if the filter specifies no URIs. If <data> is present, AppWidgetService / PackageManager
+        // fails intent matching and Niagara Launcher / widget pickers cannot discover the widget!
+        val appWidgetDataElements = appWidgetFilter.getElementsByTagName("data")
+        assertEquals(
+            "APPWIDGET_UPDATE intent-filter MUST NOT contain any <data> tags! Having <data> breaks widget discovery across all launchers",
+            0,
+            appWidgetDataElements.length
+        )
+
+        // Verify provider changed is isolated in its own filter with calendar data URI
+        val providerChangedFilters = intentFilters.filter { filter ->
+            val actions = filter.getElementsByTagName("action")
+            (0 until actions.length).any {
+                (actions.item(it) as org.w3c.dom.Element).getAttribute("android:name") == "android.intent.action.PROVIDER_CHANGED"
+            }
+        }
+        assertEquals("PROVIDER_CHANGED must have its own intent-filter", 1, providerChangedFilters.size)
+        val pcDataElements = providerChangedFilters[0].getElementsByTagName("data")
+        assertTrue("PROVIDER_CHANGED intent-filter must specify data URI", pcDataElements.length > 0)
+        val pcData = pcDataElements.item(0) as org.w3c.dom.Element
+        assertEquals("content", pcData.getAttribute("android:scheme"))
+        assertEquals("com.android.calendar", pcData.getAttribute("android:host"))
+    }
+
+    @Test
+    fun testKeepXmlPreservesWidgetPreviewResources() {
+        val file = java.io.File("src/main/res/xml/keep.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/xml/keep.xml")
+        }
+        assertTrue("keep.xml must exist", file.exists())
+        val xml = file.readText()
+        assertTrue("keep.xml must preserve widget_niagara_glance_preview", xml.contains("@layout/widget_niagara_glance_preview"))
+        assertTrue("keep.xml must preserve widget_preview", xml.contains("@drawable/widget_preview"))
+    }
 }
+
