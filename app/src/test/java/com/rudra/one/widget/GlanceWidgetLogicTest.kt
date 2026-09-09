@@ -453,12 +453,22 @@ class GlanceWidgetLogicTest {
             if (it.exists()) it else java.io.File("app/src/main/res/xml/niagara_glance_widget_info.xml")
         }
         assertTrue("niagara_glance_widget_info.xml must exist", file.exists())
-        val xml = file.readText()
-        assertTrue("targetCellHeight must be 1 for compact initial slot", xml.contains("android:targetCellHeight=\"1\""))
-        assertTrue("minHeight must be 48dp", xml.contains("android:minHeight=\"48dp\""))
-        assertTrue("minResizeHeight must be 40dp", xml.contains("android:minResizeHeight=\"40dp\""))
-        assertTrue("previewImage must be present", xml.contains("android:previewImage=\"@drawable/widget_preview\""))
-        assertTrue("previewLayout must be present", xml.contains("android:previewLayout=\"@layout/widget_niagara_glance_preview\""))
+        val factory = javax.xml.parsers.DocumentBuilderFactory.newInstance()
+        val builder = factory.newDocumentBuilder()
+        val doc = builder.parse(file)
+        val root = doc.documentElement
+        assertEquals("appwidget-provider", root.nodeName)
+        assertEquals("4", root.getAttribute("android:targetCellWidth"))
+        assertEquals("1", root.getAttribute("android:targetCellHeight"))
+        assertEquals("180dp", root.getAttribute("android:minWidth"))
+        assertEquals("48dp", root.getAttribute("android:minHeight"))
+        assertEquals("140dp", root.getAttribute("android:minResizeWidth"))
+        assertEquals("40dp", root.getAttribute("android:minResizeHeight"))
+        assertEquals("@layout/widget_niagara_glance_initial", root.getAttribute("android:initialLayout"))
+        assertEquals("@drawable/widget_preview", root.getAttribute("android:previewImage"))
+        assertEquals("@layout/widget_niagara_glance_preview", root.getAttribute("android:previewLayout"))
+        assertEquals("home_screen", root.getAttribute("android:widgetCategory"))
+        assertEquals("@string/widget_description", root.getAttribute("android:description"))
     }
 
     @Test
@@ -593,6 +603,23 @@ class GlanceWidgetLogicTest {
         }
         assertTrue("Receiver must have at least one intent-filter", intentFilters.isNotEmpty())
 
+        // Verify receiver is exported so AppWidgetService can deliver broadcasts
+        assertEquals("true", receiver.getAttribute("android:exported"))
+
+        // Verify general system broadcasts filter has NO data tags either
+        val generalFilters = intentFilters.filter { filter ->
+            val actions = filter.getElementsByTagName("action")
+            (0 until actions.length).any {
+                (actions.item(it) as org.w3c.dom.Element).getAttribute("android:name") == "android.intent.action.USER_PRESENT"
+            }
+        }
+        assertEquals("General broadcast filter must exist", 1, generalFilters.size)
+        assertEquals(
+            "General broadcast filter MUST NOT contain <data> tags (all carry null data URI)",
+            0,
+            generalFilters[0].getElementsByTagName("data").length
+        )
+
         // Find filter containing APPWIDGET_UPDATE
         val appWidgetFilters = intentFilters.filter { filter ->
             val actions = filter.getElementsByTagName("action")
@@ -636,8 +663,13 @@ class GlanceWidgetLogicTest {
         }
         assertTrue("keep.xml must exist", file.exists())
         val xml = file.readText()
+        assertTrue("keep.xml must preserve widget_niagara_glance", xml.contains("@layout/widget_niagara_glance"))
+        assertTrue("keep.xml must preserve widget_niagara_glance_initial", xml.contains("@layout/widget_niagara_glance_initial"))
         assertTrue("keep.xml must preserve widget_niagara_glance_preview", xml.contains("@layout/widget_niagara_glance_preview"))
         assertTrue("keep.xml must preserve widget_preview", xml.contains("@drawable/widget_preview"))
+        assertTrue("keep.xml must preserve weather icons", xml.contains("@drawable/ic_weather_*"))
+        assertTrue("keep.xml must preserve charging icon", xml.contains("@drawable/ic_glance_charging"))
+        assertTrue("keep.xml must preserve fonts", xml.contains("@font/*"))
     }
 }
 
