@@ -4,11 +4,14 @@
     android:height="16dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
-    <!-- Native Niagara rain: two teardrops, smaller upper-left, larger lower-right. -->
+    <!-- Three identical drops (6.4 wide x 8.4 tall), wave: left lowest, middle highest, right middle for clear air gaps. -->
     <path
         android:fillColor="#7ED0FF"
-        android:pathData="M7.6,2.2 C7.6,2.2 4.9,5.9 4.9,8.0 C4.9,9.5 6.1,10.8 7.6,10.8 C9.1,10.8 10.3,9.5 10.3,8.0 C10.3,5.9 7.6,2.2 7.6,2.2 Z" />
+        android:pathData="M6.4,13.75 C6.4,13.75 3.2,16.3 3.2,18.75 C3.2,20.62 4.64,22.15 6.4,22.15 C8.16,22.15 9.6,20.62 9.6,18.75 C9.6,16.3 6.4,13.75 6.4,13.75 Z" />
     <path
         android:fillColor="#7ED0FF"
-        android:pathData="M16.8,9.0 C16.8,9.0 12.6,14.7 12.6,17.9 C12.6,20.2 14.5,22.1 16.8,22.1 C19.1,22.1 21.0,20.2 21.0,17.9 C21.0,14.7 16.8,9.0 16.8,9.0 Z" />
+        android:pathData="M12.0,2.25 C12.0,2.25 8.8,4.8 8.8,7.25 C8.8,9.12 10.24,10.65 12.0,10.65 C13.76,10.65 15.2,9.12 15.2,7.25 C15.2,4.8 12.0,2.25 12.0,2.25 Z" />
+    <path
+        android:fillColor="#7ED0FF"
+        android:pathData="M17.6,11.85 C17.6,11.85 14.4,14.4 14.4,16.85 C14.4,18.72 15.84,20.25 17.6,20.25 C19.36,20.25 20.8,18.72 20.8,16.85 C20.8,14.4 17.6,11.85 17.6,11.85 Z" />
 </vector>
