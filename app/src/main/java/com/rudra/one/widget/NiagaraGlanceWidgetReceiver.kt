@@ -127,14 +127,6 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 val pendingResult = goAsync()
                 pushFull(context, pendingResult)
             }
-            Intent.ACTION_PROVIDER_CHANGED -> {
-                // Calendar provider changed (event added/edited/deleted) while the
-                // process was alive but the foreground-service observer was not
-                // (e.g. after reboot before service start). Refresh immediately.
-                scheduleMinuteAlarm(context)
-                NiagaraGlanceService.startIfWidgetsExist(context)
-                refreshCalendar(context)
-            }
         }
         super.onReceive(context, intent)
     }
@@ -172,10 +164,12 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             val snap = currentSnapshot(app)
             if (!force && snap == lastSnapshot) return
             lastSnapshot = snap
-            val views = GlanceRenderer.build(app, snap)
             val mgr = AppWidgetManager.getInstance(app)
             for (id in ids) {
                 try {
+                    val options = mgr.getAppWidgetOptions(id)
+                    val maxH = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0) ?: 0
+                    val views = GlanceRenderer.build(app, snap, maxH)
                     mgr.updateAppWidget(id, views)
                 } catch (e: Exception) {
                     e.printStackTrace()

@@ -446,4 +446,51 @@ class GlanceWidgetLogicTest {
         assertEquals("Play", result!!.title)
         assertTrue(CalendarHelper.isEventActive(startMs, endMs, nowMs))
     }
+
+    @Test
+    fun testWidgetProviderXmlConfiguration() {
+        val file = java.io.File("src/main/res/xml/niagara_glance_widget_info.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/xml/niagara_glance_widget_info.xml")
+        }
+        assertTrue("niagara_glance_widget_info.xml must exist", file.exists())
+        val xml = file.readText()
+        assertTrue("targetCellHeight must be 1 for compact initial slot", xml.contains("android:targetCellHeight=\"1\""))
+        assertTrue("minHeight must be 48dp", xml.contains("android:minHeight=\"48dp\""))
+        assertTrue("minResizeHeight must be 40dp", xml.contains("android:minResizeHeight=\"40dp\""))
+        assertTrue("previewImage must be present", xml.contains("android:previewImage=\"@drawable/widget_preview\""))
+        assertTrue("previewLayout must be present", xml.contains("android:previewLayout=\"@layout/widget_niagara_glance_preview\""))
+    }
+
+    @Test
+    fun testWidgetLayoutZeroPaddingConfiguration() {
+        val file = java.io.File("src/main/res/layout/widget_niagara_glance.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance.xml")
+        }
+        assertTrue("widget_niagara_glance.xml must exist", file.exists())
+        val xml = file.readText()
+        assertTrue("Root paddingTop must be 0dp for minimal vertical padding", xml.contains("android:paddingTop=\"0dp\""))
+        assertTrue("Root paddingBottom must be 0dp for minimal vertical padding", xml.contains("android:paddingBottom=\"0dp\""))
+        assertTrue("glance_agenda marginTop must be 4dp for compact nesting", xml.contains("android:layout_marginTop=\"4dp\""))
+    }
+
+    @Test
+    fun testWidgetPreviewLayoutUsesImageNotRawTextViews() {
+        val file = java.io.File("src/main/res/layout/widget_niagara_glance_preview.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance_preview.xml")
+        }
+        assertTrue("widget_niagara_glance_preview.xml must exist", file.exists())
+        val xml = file.readText()
+        assertTrue("Preview layout must use ImageView for cross-process font fidelity", xml.contains("<ImageView"))
+        assertTrue("Preview layout must reference widget_preview drawable", xml.contains("@drawable/widget_preview"))
+        assertTrue("Preview layout must NOT use raw TextViews that drop custom font", !xml.contains("<TextView"))
+    }
+
+    @Test
+    fun testWidgetPreviewPngExistsAndValid() {
+        val file = java.io.File("src/main/res/drawable-nodpi/widget_preview.png").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/drawable-nodpi/widget_preview.png")
+        }
+        assertTrue("widget_preview.png must exist in drawable-nodpi", file.exists())
+        assertTrue("widget_preview.png must not be empty", file.length() > 5000L)
+    }
 }

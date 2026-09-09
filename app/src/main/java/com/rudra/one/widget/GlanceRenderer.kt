@@ -48,6 +48,7 @@ internal data class GlanceSnapshot(
 
 internal object GlanceRenderer {
     private const val CLOCK_SP = 50f
+    private const val CLOCK_COMPACT_SP = 38f
     private const val CLOCK_TRACKING = 0.04f
     private const val ROW_SP = 16f
     private const val ICON_DP = 16
@@ -76,6 +77,7 @@ internal object GlanceRenderer {
     @Volatile private var cachedAgendaBmp: Bitmap? = null
 
     @Volatile private var preRenderedTime: String? = null
+    @Volatile private var preRenderedClockSp: Float = CLOCK_SP
     @Volatile private var preRenderedClockBmp: Bitmap? = null
 
     fun preRenderNextMinute(context: Context, nextMs: Long) {
@@ -83,10 +85,11 @@ internal object GlanceRenderer {
         val now = Date(roundedMs)
         val timePattern = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
         val timeStr = SimpleDateFormat(timePattern, Locale.getDefault()).format(now)
-        if (preRenderedTime == timeStr && preRenderedClockBmp != null) return
+        if (preRenderedTime == timeStr && preRenderedClockBmp != null && preRenderedClockSp == CLOCK_SP) return
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
-        val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING)
+        val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING, tightVertical = true)
         preRenderedTime = timeStr
+        preRenderedClockSp = CLOCK_SP
         preRenderedClockBmp = bmp
     }
 
@@ -113,16 +116,20 @@ internal object GlanceRenderer {
         )
     }
 
-    fun build(context: Context, snap: GlanceSnapshot): RemoteViews {
+    fun build(context: Context, snap: GlanceSnapshot, maxAllocatedHeightDp: Int = 0): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_niagara_glance)
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
 
-        val clockBmp = if (preRenderedTime == snap.time && preRenderedClockBmp != null) {
+        val isConstrained = maxAllocatedHeightDp in 1..74 && snap.agenda != null
+        val targetClockSp = if (isConstrained) CLOCK_COMPACT_SP else CLOCK_SP
+
+        val clockBmp = if (preRenderedTime == snap.time && preRenderedClockBmp != null && preRenderedClockSp == targetClockSp) {
             preRenderedClockBmp!!
         } else {
-            val bmp = renderText(context, snap.time, CLOCK_SP, clockTf, CLOCK_TRACKING)
+            val bmp = renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING, tightVertical = true)
             preRenderedTime = snap.time
+            preRenderedClockSp = targetClockSp
             preRenderedClockBmp = bmp
             bmp
         }
@@ -457,7 +464,8 @@ internal object GlanceRenderer {
         text: String,
         sp: Float,
         typeface: Typeface,
-        tracking: Float = 0f
+        tracking: Float = 0f,
+        tightVertical: Boolean = false
     ): Bitmap {
         val px = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
@@ -472,12 +480,22 @@ internal object GlanceRenderer {
             this.isFilterBitmap = true
             this.isDither = true
         }
-        val fm = paint.fontMetrics
         val width = ceil(paint.measureText(text)).toInt().coerceAtLeast(1)
-        val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-        Canvas(bmp).drawText(text, 0f, -fm.ascent, paint)
-        return bmp
+        if (tightVertical) {
+            val bounds = android.graphics.Rect()
+            paint.getTextBounds(text, 0, text.length, bounds)
+            val pad = ceil(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, context.resources.displayMetrics)).toInt()
+            val height = (bounds.height() + pad * 2).coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawText(text, 0f, (-bounds.top + pad).toFloat(), paint)
+            return bmp
+        } else {
+            val fm = paint.fontMetrics
+            val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)
+            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            Canvas(bmp).drawText(text, 0f, -fm.ascent, paint)
+            return bmp
+        }
     }
 
     private fun drawableBitmap(
