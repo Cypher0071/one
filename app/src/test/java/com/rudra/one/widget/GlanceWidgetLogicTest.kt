@@ -671,5 +671,22 @@ class GlanceWidgetLogicTest {
         assertTrue("keep.xml must preserve charging icon", xml.contains("@drawable/ic_glance_charging"))
         assertTrue("keep.xml must preserve fonts", xml.contains("@font/*"))
     }
+
+    @Test
+    fun testWidgetPaddingStartAlignsWithAppList() {
+        val glanceFile = java.io.File("src/main/res/layout/widget_niagara_glance.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance.xml")
+        }
+        assertTrue("widget_niagara_glance.xml must exist", glanceFile.exists())
+        val glanceXml = glanceFile.readText()
+        assertTrue("glance layout paddingStart must be 45dp to align with app list", glanceXml.contains("android:paddingStart=\"45dp\""))
+
+        val initialFile = java.io.File("src/main/res/layout/widget_niagara_glance_initial.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance_initial.xml")
+        }
+        assertTrue("widget_niagara_glance_initial.xml must exist", initialFile.exists())
+        val initialXml = initialFile.readText()
+        assertTrue("initial layout paddingStart must be 45dp to prevent drop shift", initialXml.contains("android:paddingStart=\"45dp\""))
+    }
 }
 

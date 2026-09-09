@@ -115,13 +115,13 @@ internal object GlanceRenderer {
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val key = Pair(timeStr, targetSp)
         if (!clockBmpCache.containsKey(key)) {
-            val bmp = renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING, tightVertical = true)
+            val bmp = renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING)
             clockBmpCache[key] = bmp
         }
         if (targetSp != CLOCK_SP) {
             val key50 = Pair(timeStr, CLOCK_SP)
             if (!clockBmpCache.containsKey(key50)) {
-                val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING, tightVertical = true)
+                val bmp = renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING)
                 clockBmpCache[key50] = bmp
             }
         }
@@ -167,7 +167,7 @@ internal object GlanceRenderer {
 
         val clockKey = Pair(snap.time, targetClockSp)
         val clockBmp = clockBmpCache[clockKey] ?: run {
-            val bmp = renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING, tightVertical = true)
+            val bmp = renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING)
             clockBmpCache[clockKey] = bmp
             bmp
         }
@@ -502,8 +502,7 @@ internal object GlanceRenderer {
         text: String,
         sp: Float,
         typeface: Typeface,
-        tracking: Float = 0f,
-        tightVertical: Boolean = false
+        tracking: Float = 0f
     ): Bitmap {
         val px = TypedValue.applyDimension(
             TypedValue.COMPLEX_UNIT_SP,
@@ -519,21 +518,11 @@ internal object GlanceRenderer {
             this.isDither = true
         }
         val width = ceil(paint.measureText(text)).toInt().coerceAtLeast(1)
-        if (tightVertical) {
-            val refBounds = android.graphics.Rect()
-            paint.getTextBounds("0123456789:", 0, 11, refBounds)
-            val pad = ceil(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, 1f, context.resources.displayMetrics)).toInt()
-            val height = (refBounds.height() + pad * 2).coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            Canvas(bmp).drawText(text, 0f, (-refBounds.top + pad).toFloat(), paint)
-            return bmp
-        } else {
-            val fm = paint.fontMetrics
-            val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)
-            val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
-            Canvas(bmp).drawText(text, 0f, -fm.ascent, paint)
-            return bmp
-        }
+        val fm = paint.fontMetrics
+        val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)
+        val bmp = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        Canvas(bmp).drawText(text, 0f, -fm.ascent, paint)
+        return bmp
     }
 
     private fun drawableBitmap(
