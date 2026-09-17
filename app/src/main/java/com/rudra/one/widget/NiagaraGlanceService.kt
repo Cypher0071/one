@@ -48,6 +48,7 @@ class NiagaraGlanceService : Service() {
     private var internalReceiver: BroadcastReceiver? = null
     private var calendarObserver: ContentObserver? = null
     private var lastCalendarRefreshMs: Long = 0L
+    private var calendarTrailingRefresh: Runnable? = null
     private var wakeLock: android.os.PowerManager.WakeLock? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -287,9 +288,24 @@ class NiagaraGlanceService : Service() {
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 super.onChange(selfChange, uri)
-                // Calendar sync bursts fire many onChange calls; debounce to one refresh.
+                // Calendar sync bursts fire many onChange calls: refresh on the
+                // leading edge, then at most one trailing refresh per 1s window.
+                // Without the trailing edge, a delete landing inside a burst was
+                // silently dropped and the stale event lingered for minutes.
                 val now = System.currentTimeMillis()
-                if (now - lastCalendarRefreshMs < 1000L) return
+                val elapsed = now - lastCalendarRefreshMs
+                if (elapsed < 1000L) {
+                    if (calendarTrailingRefresh == null) {
+                        val trailing = Runnable {
+                            calendarTrailingRefresh = null
+                            lastCalendarRefreshMs = System.currentTimeMillis()
+                            NiagaraGlanceWidgetReceiver.refreshCalendar(this@NiagaraGlanceService)
+                        }
+                        calendarTrailingRefresh = trailing
+                        Handler(Looper.getMainLooper()).postDelayed(trailing, 1000L - elapsed)
+                    }
+                    return
+                }
                 lastCalendarRefreshMs = now
                 NiagaraGlanceWidgetReceiver.refreshCalendar(this@NiagaraGlanceService)
             }
@@ -324,6 +340,12 @@ class NiagaraGlanceService : Service() {
         } catch (_: Exception) {
         } finally {
             calendarObserver = null
+        }
+        try {
+            calendarTrailingRefresh?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
+        } catch (_: Exception) {
+        } finally {
+            calendarTrailingRefresh = null
         }
     }
 

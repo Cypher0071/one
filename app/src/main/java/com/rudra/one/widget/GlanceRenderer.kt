@@ -50,31 +50,40 @@ internal object GlanceRenderer {
     const val CLOCK_SP = 68f
     const val CLOCK_COMPACT_SP = 51.7f
     const val CLOCK_ULTRA_COMPACT_SP = 40.8f
-    /** 1x clock used when the agenda row is visible: 3 rows then match the 2-row height. */
-    const val CLOCK_AGENDA_SP = 50f
+    /** Agenda-mode clock: steps down from 68sp but stays dominant; 3 rows fill the cell's dead space. */
+    const val CLOCK_AGENDA_SP = 60f
     private const val CLOCK_TRACKING = 0.04f
     private const val ROW_SP = 18.4f
-    /** 1x row text used when the agenda row is visible (original size). */
-    private const val ROW_SP_AGENDA = 16f
+    /** Agenda-mode row text: near-full size so the 3-row stack reads as natural, not cramped. */
+    private const val ROW_SP_AGENDA = 18f
     private const val ICON_DP = 18.4f
     private const val BOLT_W_DP = 12.65f
     private const val BOLT_H_DP = 18.79f
     // Static XML geometry is the no-agenda default; agenda overrides (API 31+) below.
     private const val DATE_TOP_MARGIN_DP = 16f
-    private const val DATE_TOP_MARGIN_AGENDA_DP = 10f
+    private const val DATE_TOP_MARGIN_AGENDA_DP = 13f
     private const val BATTERY_START_MARGIN_DP = 10.35f
-    private const val BATTERY_START_MARGIN_AGENDA_DP = 9f
+    private const val BATTERY_START_MARGIN_AGENDA_DP = 10.1f
     private const val WEATHER_START_MARGIN_DP = 16.79f
-    private const val WEATHER_START_MARGIN_AGENDA_DP = 14.6f
+    private const val WEATHER_START_MARGIN_AGENDA_DP = 16.4f
     private const val AGENDA_TOP_MARGIN_DP = 4.6f
-    private const val AGENDA_TOP_MARGIN_AGENDA_DP = 4f
+    private const val AGENDA_TOP_MARGIN_AGENDA_DP = 6.5f
     private const val BOLT_END_MARGIN_DP = 5.75f
-    private const val BOLT_END_MARGIN_AGENDA_DP = 5f
+    private const val BOLT_END_MARGIN_AGENDA_DP = 5.6f
     private const val WEATHER_ICON_END_MARGIN_DP = 7.18f
-    private const val WEATHER_ICON_END_MARGIN_AGENDA_DP = 6.24f
-    private const val ICON_AGENDA_DP = 16f
-    private const val BOLT_W_AGENDA_DP = 11f
-    private const val BOLT_H_AGENDA_DP = 16.34f
+    private const val WEATHER_ICON_END_MARGIN_AGENDA_DP = 7f
+    private const val ICON_AGENDA_DP = 18f
+    private const val BOLT_W_AGENDA_DP = 12.4f
+    private const val BOLT_H_AGENDA_DP = 18.4f
+    /** Single-char ellipsis (verified present in Josefin Sans Medium). */
+    const val ELLIPSIS = "…"
+    /** Must match widget_niagara_glance.xml: agenda ink is capped to cell width minus these. */
+    private const val WIDGET_PADDING_START_DP = 45f
+    private const val WIDGET_PADDING_END_DP = 20f
+    /** Safety air so agenda ink never kisses the cell edge. */
+    private const val AGENDA_WIDTH_SAFETY_DP = 2f
+    /** Assumed 4-wide cell width when the host reports no size at all. */
+    private const val FALLBACK_WIDGET_WIDTH_DP = 300f
     private const val TEXT_COLOR = 0xFFFFFFFF.toInt()
 
     @Volatile private var clockFace: Typeface? = null
@@ -105,9 +114,11 @@ internal object GlanceRenderer {
         return if (hasAgenda) {
             when {
                 allocatedHeightDp in 1..61 -> CLOCK_ULTRA_COMPACT_SP
-                allocatedHeightDp in 62..79 -> CLOCK_AGENDA_SP
-                allocatedHeightDp >= 80 -> CLOCK_SP
-                else -> CLOCK_AGENDA_SP // Default 1-cell slot: 1x clock keeps 3 rows at 2-row height
+                // Agenda present: always step down to 1x so the 3-row stack fits
+                // the fixed host cell. The host reports CELL height (>= 80dp),
+                // not content height, so height-based upscale here would defeat
+                // the step-down entirely (v1.0.27 regression).
+                else -> CLOCK_AGENDA_SP // Covers 0 (unknown), 62..79, >= 80
             }
         } else {
             when {
@@ -118,13 +129,13 @@ internal object GlanceRenderer {
     }
 
     /**
-     * Row text size. Steps down to 1x when the agenda row is visible so the
-     * 3-row stack fits the fixed host cell without resizing.
+     * Row text size. Near-full size in agenda mode so rows stay legible; the
+     * 3-row stack intentionally grows (~+17dp) into the cell's dead space.
      */
     fun resolveRowSp(hasAgendaRow: Boolean): Float =
         if (hasAgendaRow) ROW_SP_AGENDA else ROW_SP
 
-    /** Date-row top margin: tighter when the agenda row is visible (seamless height). */
+    /** Date-row top margin: breathing room scales with the larger agenda-mode type. */
     fun resolveDateTopMarginDp(hasAgendaRow: Boolean): Float =
         if (hasAgendaRow) DATE_TOP_MARGIN_AGENDA_DP else DATE_TOP_MARGIN_DP
 
@@ -137,6 +148,63 @@ internal object GlanceRenderer {
             minH > 0 -> minH
             else -> 0
         }
+    }
+
+    fun resolveEffectiveWidth(minW: Int, maxW: Int): Int {
+        return when {
+            minW in 1..600 && (maxW > 600 || maxW <= 0) -> minW
+            maxW in 1..600 -> maxW
+            minW in 1..600 -> minW
+            maxW > 0 -> maxW
+            minW > 0 -> minW
+            else -> 0
+        }
+    }
+
+    /**
+     * Generic end-ellipsis: longest prefix of [text] such that prefix +
+     * ELLIPSIS fits [maxWidthPx]. Widths are ceil-compared, exactly matching
+     * renderText's ceil(measureText) bitmap width, so the result never
+     * overflows by a sub-pixel. Returns [text] unchanged when it fits.
+     */
+    fun ellipsizeToWidth(text: String, maxWidthPx: Float, measure: (String) -> Float): String {
+        if (ceil(measure(text).toDouble()) <= maxWidthPx) return text
+        if (maxWidthPx <= 0f) return ELLIPSIS
+        var lo = 0
+        var hi = text.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            val candidate = text.substring(0, mid) + ELLIPSIS
+            if (ceil(measure(candidate).toDouble()) <= maxWidthPx) lo = mid else hi = mid - 1
+        }
+        return text.substring(0, lo) + ELLIPSIS
+    }
+
+    /**
+     * Agenda-line ellipsis: clips only the event [title], keeping [suffix]
+     * (" · relativeTime [+N]") always fully visible — the time is the
+     * actionable part. Same ceil-exact pixel guarantee as ellipsizeToWidth.
+     */
+    fun ellipsizeAgendaText(
+        title: String,
+        suffix: String,
+        maxWidthPx: Float,
+        measure: (String) -> Float
+    ): String {
+        val full = title + suffix
+        if (ceil(measure(full).toDouble()) <= maxWidthPx) return full
+        var lo = 0
+        var hi = title.length
+        while (lo < hi) {
+            val mid = (lo + hi + 1) / 2
+            val candidate = title.substring(0, mid) + ELLIPSIS + suffix
+            if (ceil(measure(candidate).toDouble()) <= maxWidthPx) lo = mid else hi = mid - 1
+        }
+        if (lo > 0) return title.substring(0, lo) + ELLIPSIS + suffix
+        // Absurdly narrow cell: title gives way entirely; hard-clip as last resort.
+        val tail = ELLIPSIS + suffix
+        return if (ceil(measure(tail).toDouble()) <= maxWidthPx) tail
+        else ellipsizeToWidth(full, maxWidthPx, measure)
     }
 
     fun preRenderNextMinute(context: Context, nextMs: Long, targetSp: Float = lastClockSp) {
@@ -189,7 +257,7 @@ internal object GlanceRenderer {
         )
     }
 
-    fun build(context: Context, snap: GlanceSnapshot, maxAllocatedHeightDp: Int = 0): RemoteViews {
+    fun build(context: Context, snap: GlanceSnapshot, maxAllocatedHeightDp: Int = 0, maxAllocatedWidthDp: Int = 0): RemoteViews {
         val views = RemoteViews(context.packageName, R.layout.widget_niagara_glance)
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
@@ -277,7 +345,22 @@ internal object GlanceRenderer {
 
         if (showAgenda) {
             val extra = if (agenda!!.additionalCount > 0) " +${agenda.additionalCount}" else ""
-            val agendaText = "${agenda.title} · ${agenda.relativeTime}$extra"
+            val suffix = " · ${agenda.relativeTime}$extra"
+            // Cap the title so title + suffix fits the widget width; the
+            // suffix (event time) is never clipped. Measured with the exact
+            // row paint so the budget is pixel-exact with the bitmap below.
+            val density = context.resources.displayMetrics.density
+            val widgetWidthDp =
+                if (maxAllocatedWidthDp > 0) maxAllocatedWidthDp.toFloat() else FALLBACK_WIDGET_WIDTH_DP
+            val maxAgendaPx =
+                (widgetWidthDp - WIDGET_PADDING_START_DP - WIDGET_PADDING_END_DP - AGENDA_WIDTH_SAFETY_DP) * density
+            val rowPx = TypedValue.applyDimension(
+                TypedValue.COMPLEX_UNIT_SP,
+                rowSp,
+                context.resources.displayMetrics
+            )
+            val rowPaint = newTextPaint(rowPx, rowTf)
+            val agendaText = ellipsizeAgendaText(agenda.title, suffix, maxAgendaPx) { rowPaint.measureText(it) }
             val agendaBmp = if (cachedAgendaText == agendaText && cachedAgendaBmp != null) {
                 cachedAgendaBmp!!
             } else {
@@ -300,8 +383,9 @@ internal object GlanceRenderer {
     }
 
     /**
-     * Steps row geometry down to 1x when the agenda row is visible so the
-     * 3-row stack matches the 2-row height inside Niagara's fixed cell.
+     * Retunes row geometry for agenda mode so the 3-row stack fills the
+     * cell's dead space instead of reading cramped. Clock-to-row gap stays
+     * ~2x the row-to-agenda gap so rows 2+3 group as one meta block.
      * Needs API 31 (setViewLayoutMargin/Width/Height); older hosts keep the
      * static no-agenda XML geometry, which still lays out correctly.
      */
@@ -675,6 +759,18 @@ internal object GlanceRenderer {
         }
     }
 
+    /** Single paint config for row text: shared by measure (ellipsis) and render (bitmap). */
+    private fun newTextPaint(textSizePx: Float, typeface: Typeface, tracking: Float = 0f): Paint {
+        return Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            this.typeface = typeface
+            this.color = TEXT_COLOR
+            this.textSize = textSizePx
+            this.letterSpacing = tracking
+            this.isFilterBitmap = true
+            this.isDither = true
+        }
+    }
+
     private fun renderText(
         context: Context,
         text: String,
@@ -687,14 +783,7 @@ internal object GlanceRenderer {
             sp,
             context.resources.displayMetrics
         )
-        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            this.typeface = typeface
-            this.color = TEXT_COLOR
-            this.textSize = px
-            this.letterSpacing = tracking
-            this.isFilterBitmap = true
-            this.isDither = true
-        }
+        val paint = newTextPaint(px, typeface, tracking)
         val width = ceil(paint.measureText(text)).toInt().coerceAtLeast(1)
         val fm = paint.fontMetrics
         val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)
