@@ -7,6 +7,7 @@ import com.rudra.one.widget.data.CalendarEventDetails
 import com.rudra.one.widget.data.CalendarHelper
 import com.rudra.one.widget.data.WeatherHelper
 import com.rudra.one.widget.data.WeatherInfo
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Process-death-safe cache so plug/unplug never waits on the network or
@@ -24,6 +25,33 @@ internal object GlanceCache {
 
     @Volatile var memoryEvent: CalendarEventDetails? = null
     @Volatile var memoryCalendarFetchedAt: Long = 0L
+
+    /**
+     * Monotonic calendar-query ids. Overlapping queries (observer burst +
+     * periodic refresh) can finish out of order; only the latest claim may
+     * publish via putEvent, so an older read can never resurrect stale data.
+     * A dropped publish leaves fetchedAt untouched, so the next trigger
+     * retries — drops self-heal instead of going stale.
+     */
+    private val calendarQuerySeq = AtomicLong(0L)
+
+    /** Claim an id for an outgoing calendar query. Atomic — safe across threads. */
+    fun claimCalendarQuery(): Long = calendarQuerySeq.incrementAndGet()
+
+    /** True if [gen] is still the latest outstanding calendar query. */
+    fun isLatestCalendarQuery(gen: Long): Boolean = gen == calendarQuerySeq.get()
+
+    /**
+     * Publish a calendar query result only if [gen] is still the latest
+     * outstanding query. Synchronized so the check and the write are atomic:
+     * a preempted older query can neither interleave nor resurrect stale data.
+     */
+    fun publishCalendarResult(context: Context, gen: Long, details: CalendarEventDetails?) {
+        synchronized(this) {
+            if (gen != calendarQuerySeq.get()) return
+            putEvent(context, details)
+        }
+    }
 
     fun weather(context: Context, now: Long = System.currentTimeMillis()): WeatherInfo {
         memoryWeather?.let { cached ->
@@ -125,7 +153,7 @@ internal object GlanceCache {
         )
     }
 
-    fun putEvent(context: Context, details: CalendarEventDetails?) {
+    private fun putEvent(context: Context, details: CalendarEventDetails?) {
         val now = System.currentTimeMillis()
         memoryEvent = details
         memoryCalendarFetchedAt = now
@@ -145,12 +173,6 @@ internal object GlanceCache {
                 .putInt("agenda_extra", details.additionalCount)
         }
         editor.apply()
-    }
-
-    fun putAgenda(context: Context, item: AgendaItem?) {
-        if (item == null) {
-            putEvent(context, null)
-        }
     }
 
     private fun clearPrefsAgenda(context: Context) {

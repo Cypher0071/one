@@ -614,6 +614,31 @@ class GlanceWidgetLogicTest {
     }
 
     @Test
+    fun testCalendarQueryGenerationLatestWins() {
+        val first = GlanceCache.claimCalendarQuery()
+        assertEquals(true, GlanceCache.isLatestCalendarQuery(first))
+        val second = GlanceCache.claimCalendarQuery()
+        assertEquals(true, second > first)
+        // Older overlapping query must not publish over the newer one
+        assertEquals(false, GlanceCache.isLatestCalendarQuery(first))
+        assertEquals(true, GlanceCache.isLatestCalendarQuery(second))
+    }
+
+    @Test
+    fun testFixReuseBoundary() {
+        // 10-min reuse window: fresh inside, stale at the boundary
+        assertEquals(true, com.rudra.one.widget.data.WeatherHelper.isFixReusable(0L, 599_999L))
+        assertEquals(false, com.rudra.one.widget.data.WeatherHelper.isFixReusable(0L, 600_000L))
+        assertEquals(false, com.rudra.one.widget.data.WeatherHelper.isFixReusable(0L, 3_600_000L))
+    }
+
+    @Test
+    fun testEllipsizeAgendaTrimsTrailingSpaces() {
+        val measure: (String) -> Float = { it.length.toFloat() * 10f }
+        assertEquals("Dentist · 6 pm", GlanceRenderer.ellipsizeAgendaText("Dentist   ", " · 6 pm", 500f, measure))
+    }
+
+    @Test
     fun testWidgetPaddingEndMatchesAgendaWidthBudget() {
         val file = java.io.File("src/main/res/layout/widget_niagara_glance.xml").let {
             if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance.xml")

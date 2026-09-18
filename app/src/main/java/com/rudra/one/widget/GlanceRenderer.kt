@@ -82,8 +82,8 @@ internal object GlanceRenderer {
     private const val WIDGET_PADDING_END_DP = 20f
     /** Safety air so agenda ink never kisses the cell edge. */
     private const val AGENDA_WIDTH_SAFETY_DP = 2f
-    /** Assumed 4-wide cell width when the host reports no size at all. */
-    private const val FALLBACK_WIDGET_WIDTH_DP = 300f
+    /** Assumed 4-wide cell width when the host reports no size at all (worst-case real cell). */
+    private const val FALLBACK_WIDGET_WIDTH_DP = 290f
     private const val TEXT_COLOR = 0xFFFFFFFF.toInt()
 
     @Volatile private var clockFace: Typeface? = null
@@ -114,10 +114,10 @@ internal object GlanceRenderer {
         return if (hasAgenda) {
             when {
                 allocatedHeightDp in 1..61 -> CLOCK_ULTRA_COMPACT_SP
-                // Agenda present: always step down to 1x so the 3-row stack fits
-                // the fixed host cell. The host reports CELL height (>= 80dp),
-                // not content height, so height-based upscale here would defeat
-                // the step-down entirely (v1.0.27 regression).
+                // Agenda present: always step down to 60sp so the 3-row stack
+                // fills the fixed host cell. The host reports CELL height
+                // (>= 80dp), not content height, so height-based upscale here
+                // would defeat the step-down entirely (v1.0.27 regression).
                 else -> CLOCK_AGENDA_SP // Covers 0 (unknown), 62..79, >= 80
             }
         } else {
@@ -191,16 +191,19 @@ internal object GlanceRenderer {
         maxWidthPx: Float,
         measure: (String) -> Float
     ): String {
-        val full = title + suffix
+        // Sloppy calendar input can pad titles ("Dentist  "); trim first so
+        // the ellipsis never yields "Dentist …" with a stray gap.
+        val cleanTitle = title.trimEnd()
+        val full = cleanTitle + suffix
         if (ceil(measure(full).toDouble()) <= maxWidthPx) return full
         var lo = 0
-        var hi = title.length
+        var hi = cleanTitle.length
         while (lo < hi) {
             val mid = (lo + hi + 1) / 2
-            val candidate = title.substring(0, mid) + ELLIPSIS + suffix
+            val candidate = cleanTitle.substring(0, mid) + ELLIPSIS + suffix
             if (ceil(measure(candidate).toDouble()) <= maxWidthPx) lo = mid else hi = mid - 1
         }
-        if (lo > 0) return title.substring(0, lo) + ELLIPSIS + suffix
+        if (lo > 0) return cleanTitle.substring(0, lo) + ELLIPSIS + suffix
         // Absurdly narrow cell: title gives way entirely; hard-clip as last resort.
         val tail = ELLIPSIS + suffix
         return if (ceil(measure(tail).toDouble()) <= maxWidthPx) tail

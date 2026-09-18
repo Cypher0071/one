@@ -58,23 +58,6 @@ object CalendarHelper {
         return selection to args
     }
 
-    fun getNextEvent(context: Context, now: Long = System.currentTimeMillis()): AgendaItem? {
-        val details = getNextEventDetails(context, now) ?: return null
-        val is24 = android.text.format.DateFormat.is24HourFormat(context)
-        val relativeText = formatRelativeTime(
-            startMs = details.startMs,
-            endMs = details.endMs,
-            isAllDay = details.isAllDay,
-            nowMs = now,
-            is24Hour = is24
-        )
-        return AgendaItem(
-            title = details.title,
-            relativeTime = relativeText,
-            additionalCount = details.additionalCount
-        )
-    }
-
     fun getNextEventDetails(
         context: Context,
         now: Long = System.currentTimeMillis()

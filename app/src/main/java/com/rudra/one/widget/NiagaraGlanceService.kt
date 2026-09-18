@@ -187,8 +187,11 @@ class NiagaraGlanceService : Service() {
                 if (GlanceCache.shouldRefreshCalendar(nextMinuteMs)) {
                     try {
                         if (CalendarHelper.hasPermission(this@NiagaraGlanceService)) {
+                            val gen = GlanceCache.claimCalendarQuery()
                             val details = CalendarHelper.getNextEventDetails(this@NiagaraGlanceService, nextMinuteMs)
-                            GlanceCache.putEvent(this@NiagaraGlanceService, details)
+                            // Latest query wins (see pushFull): a dropped publish
+                            // keeps fetchedAt untouched, so the next tick retries.
+                            GlanceCache.publishCalendarResult(this@NiagaraGlanceService, gen, details)
                         }
                     } catch (_: Exception) {
                     }

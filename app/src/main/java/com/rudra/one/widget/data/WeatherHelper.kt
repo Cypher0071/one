@@ -23,8 +23,7 @@ import kotlin.coroutines.resume
 
 data class WeatherInfo(
     val temperature: String,
-    @DrawableRes val iconRes: Int,
-    val conditionIcon: String = ""
+    @DrawableRes val iconRes: Int
 )
 
 object WeatherHelper {
@@ -34,6 +33,15 @@ object WeatherHelper {
     /** How long a fresh location fix may take before falling back to last-known coords. */
     private const val FRESH_LOCATION_TIMEOUT_MS = 10_000L
 
+    /** A resolved fix is reused this long so back-to-back fetches don't each wait on GPS/radio. */
+    private const val FIX_REUSE_MS = 10 * 60 * 1000L
+
+    @Volatile private var lastFix: Location? = null
+    @Volatile private var lastFixAt: Long = 0L
+
+    /** True when a fix taken at [fixAtMs] is still fresh enough to reuse at [nowMs]. Pure — unit-tested. */
+    fun isFixReusable(fixAtMs: Long, nowMs: Long): Boolean = nowMs - fixAtMs < FIX_REUSE_MS
+
     suspend fun fetchWeather(context: Context): WeatherInfo = withContext(Dispatchers.IO) {
         try {
             var lat = 28.6139
@@ -42,9 +50,17 @@ object WeatherHelper {
             val locManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             if (locManager != null) {
                 try {
-                    // Fresh fix first (every TTL fetch re-resolves location),
-                    // then the last-known chain, then the Delhi default above.
-                    val fix: Location? = freshLocation(context, locManager)
+                    // Reused fix first (re-resolved at most every 10 min),
+                    // then a fresh fix, then the last-known chain, then the
+                    // Delhi default above — so stacked triggers don't each
+                    // pay the up-to-10s location wait.
+                    val nowMs = System.currentTimeMillis()
+                    val reusedFix = lastFix?.takeIf { isFixReusable(lastFixAt, nowMs) }
+                    val fix: Location? = reusedFix
+                        ?: freshLocation(context, locManager)?.also {
+                            lastFix = it
+                            lastFixAt = nowMs
+                        }
                         ?: locManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
                         ?: locManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
                     if (fix != null) {

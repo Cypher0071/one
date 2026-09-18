@@ -254,8 +254,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     // getNextEventDetails() returns null in that case, which would
                     // wipe the last-known event and extend the empty-cache TTL.
                     if (CalendarHelper.hasPermission(app)) {
+                        val gen = GlanceCache.claimCalendarQuery()
                         val details = CalendarHelper.getNextEventDetails(app)
-                        GlanceCache.putEvent(app, details)
+                        // Latest query wins: an older overlapping query must not
+                        // overwrite newer results (e.g. resurrect a deleted event).
+                        GlanceCache.publishCalendarResult(app, gen, details)
                     }
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
@@ -275,8 +278,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             if (!CalendarHelper.hasPermission(app)) return
             ioScope.launch {
                 try {
+                    val gen = GlanceCache.claimCalendarQuery()
                     val details = CalendarHelper.getNextEventDetails(app)
-                    GlanceCache.putEvent(app, details)
+                    // Latest query wins (see pushFull): dropped publishes keep
+                    // fetchedAt untouched, so the next trigger retries.
+                    GlanceCache.publishCalendarResult(app, gen, details)
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
                     e.printStackTrace()
