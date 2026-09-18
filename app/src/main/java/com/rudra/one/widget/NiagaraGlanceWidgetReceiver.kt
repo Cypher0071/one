@@ -170,7 +170,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 try {
                     val options = mgr.getAppWidgetOptions(id)
                     val effectiveH = getEffectiveWidgetHeightDp(options)
-                    val views = GlanceRenderer.build(app, snap, effectiveH)
+                    val effectiveW = getEffectiveWidgetWidthDp(options)
+                    val views = GlanceRenderer.build(app, snap, effectiveH, effectiveW)
                     mgr.updateAppWidget(id, views)
                 } catch (e: Exception) {
                     e.printStackTrace()
@@ -180,28 +181,37 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
         fun getEffectiveWidgetHeightDp(options: Bundle?): Int {
             if (options == null) return 0
+            val h = portraitCellSize(options)?.height?.toInt() ?: 0
+            if (h > 0) return h
             val minH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 0)
             val maxH = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val sizes = try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        options.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, android.util.SizeF::class.java)
-                    } else {
-                        @Suppress("DEPRECATION")
-                        options.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
-                    }
-                } catch (_: Exception) {
-                    null
-                }
-                if (!sizes.isNullOrEmpty()) {
-                    val portraitSize = sizes.minByOrNull { it.width } ?: sizes.first()
-                    val h = portraitSize.height.toInt()
-                    if (h > 0) return h
-                }
-            }
-
             return GlanceRenderer.resolveEffectiveHeight(minH, maxH)
+        }
+
+        fun getEffectiveWidgetWidthDp(options: Bundle?): Int {
+            if (options == null) return 0
+            val w = portraitCellSize(options)?.width?.toInt() ?: 0
+            if (w > 0) return w
+            val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
+            val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
+            return GlanceRenderer.resolveEffectiveWidth(minW, maxW)
+        }
+
+        /** Narrowest reported size = portrait cell (shared by height + width paths). */
+        private fun portraitCellSize(options: Bundle?): android.util.SizeF? {
+            val opts = options ?: return null
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
+            return try {
+                val sizes = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    opts.getParcelableArrayList(AppWidgetManager.OPTION_APPWIDGET_SIZES, android.util.SizeF::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    opts.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
+                }
+                if (sizes.isNullOrEmpty()) null else sizes.minByOrNull { it.width } ?: sizes.first()
+            } catch (_: Exception) {
+                null
+            }
         }
 
         @Suppress("UNUSED_PARAMETER")
@@ -244,8 +254,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     // getNextEventDetails() returns null in that case, which would
                     // wipe the last-known event and extend the empty-cache TTL.
                     if (CalendarHelper.hasPermission(app)) {
+                        val gen = GlanceCache.claimCalendarQuery()
                         val details = CalendarHelper.getNextEventDetails(app)
-                        GlanceCache.putEvent(app, details)
+                        // Latest query wins: an older overlapping query must not
+                        // overwrite newer results (e.g. resurrect a deleted event).
+                        GlanceCache.publishCalendarResult(app, gen, details)
                     }
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
@@ -265,8 +278,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             if (!CalendarHelper.hasPermission(app)) return
             ioScope.launch {
                 try {
+                    val gen = GlanceCache.claimCalendarQuery()
                     val details = CalendarHelper.getNextEventDetails(app)
-                    GlanceCache.putEvent(app, details)
+                    // Latest query wins (see pushFull): dropped publishes keep
+                    // fetchedAt untouched, so the next trigger retries.
+                    GlanceCache.publishCalendarResult(app, gen, details)
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
                     e.printStackTrace()

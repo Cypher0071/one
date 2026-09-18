@@ -480,7 +480,7 @@ class GlanceWidgetLogicTest {
         val xml = file.readText()
         assertTrue("Root paddingTop must be 0dp for minimal vertical padding", xml.contains("android:paddingTop=\"0dp\""))
         assertTrue("Root paddingBottom must be 0dp for minimal vertical padding", xml.contains("android:paddingBottom=\"0dp\""))
-        assertTrue("glance_agenda marginTop must be 4dp for compact nesting", xml.contains("android:layout_marginTop=\"4dp\""))
+        assertTrue("glance_agenda marginTop must be 4.6dp for compact nesting", xml.contains("android:layout_marginTop=\"4.6dp\""))
     }
 
     @Test
@@ -506,25 +506,147 @@ class GlanceWidgetLogicTest {
 
     @Test
     fun testResolveClockSpWithoutAgenda() {
-        assertEquals(50f, GlanceRenderer.resolveClockSp(0, hasAgenda = false))
-        assertEquals(50f, GlanceRenderer.resolveClockSp(70, hasAgenda = false))
-        assertEquals(50f, GlanceRenderer.resolveClockSp(55, hasAgenda = false))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(50, hasAgenda = false))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(40, hasAgenda = false))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(0, hasAgenda = false))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(70, hasAgenda = false))
+        assertEquals(68f, GlanceRenderer.resolveClockSp(55, hasAgenda = false))
+        assertEquals(51.7f, GlanceRenderer.resolveClockSp(50, hasAgenda = false))
+        assertEquals(51.7f, GlanceRenderer.resolveClockSp(40, hasAgenda = false))
     }
 
     @Test
     fun testResolveClockSpWithAgenda() {
-        // Default 1-cell slot (0dp) with agenda must use 38sp so 3 rows fit cleanly
-        assertEquals(38f, GlanceRenderer.resolveClockSp(0, hasAgenda = true))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(70, hasAgenda = true))
-        assertEquals(38f, GlanceRenderer.resolveClockSp(65, hasAgenda = true))
-        // Ultra-tight manual resize (<= 61dp) uses 30sp
-        assertEquals(30f, GlanceRenderer.resolveClockSp(60, hasAgenda = true))
-        assertEquals(30f, GlanceRenderer.resolveClockSp(50, hasAgenda = true))
-        // Ample vertical space (>= 80dp) uses full 50sp
-        assertEquals(50f, GlanceRenderer.resolveClockSp(80, hasAgenda = true))
-        assertEquals(50f, GlanceRenderer.resolveClockSp(120, hasAgenda = true))
+        // Agenda mode steps down from 68sp to 60sp (not 1x 50sp): the 3-row
+        // stack intentionally grows into the cell's dead space.
+        assertEquals(60f, GlanceRenderer.resolveClockSp(0, hasAgenda = true))
+        assertEquals(60f, GlanceRenderer.resolveClockSp(70, hasAgenda = true))
+        assertEquals(60f, GlanceRenderer.resolveClockSp(65, hasAgenda = true))
+        // Ultra-tight manual resize (<= 61dp) uses 40.8sp
+        assertEquals(40.8f, GlanceRenderer.resolveClockSp(60, hasAgenda = true))
+        assertEquals(40.8f, GlanceRenderer.resolveClockSp(50, hasAgenda = true))
+        // Host reports CELL height (>= 80dp), not content height: agenda must
+        // still use the stepped-down 60sp so the 3-row stack fills the cell.
+        assertEquals(60f, GlanceRenderer.resolveClockSp(80, hasAgenda = true))
+        assertEquals(60f, GlanceRenderer.resolveClockSp(120, hasAgenda = true))
+        assertEquals(60f, GlanceRenderer.resolveClockSp(95, hasAgenda = true))
+    }
+
+    @Test
+    fun testResolveRowSpStepsDownWithAgenda() {
+        assertEquals(18.4f, GlanceRenderer.resolveRowSp(false))
+        assertEquals(18f, GlanceRenderer.resolveRowSp(true))
+    }
+
+    @Test
+    fun testAgendaDateTopMarginFillsDeadSpace() {
+        assertEquals(16f, GlanceRenderer.resolveDateTopMarginDp(false))
+        assertEquals(13f, GlanceRenderer.resolveDateTopMarginDp(true))
+    }
+
+    @Test
+    fun testEllipsizeAgendaKeepsShortTitleUntouched() {
+        val measure: (String) -> Float = { it.length.toFloat() * 10f }
+        assertEquals("Play · today", GlanceRenderer.ellipsizeAgendaText("Play", " · today", 500f, measure))
+        // Exact-fit boundary must not truncate (ceil-equal counts as fits)
+        assertEquals("Play · today", GlanceRenderer.ellipsizeAgendaText("Play", " · today", 120f, measure))
+    }
+
+    @Test
+    fun testEllipsizeAgendaClipsTitleKeepsSuffixVisible() {
+        val measure: (String) -> Float = { it.length.toFloat() * 10f }
+        // Budget 200px: suffix " · 11:30 pm" is 110px, "…" is 10px -> 8 title chars survive
+        assertEquals(
+            "Cancel G… · 11:30 pm",
+            GlanceRenderer.ellipsizeAgendaText("Cancel Google one subscription", " · 11:30 pm", 200f, measure)
+        )
+        // Extra-count suffix stays intact too
+        assertEquals(
+            "Cancel G… · 11:30 pm +2",
+            GlanceRenderer.ellipsizeAgendaText("Cancel Google one subscription", " · 11:30 pm +2", 230f, measure)
+        )
+    }
+
+    @Test
+    fun testEllipsizeAgendaDegenerateWidths() {
+        val measure: (String) -> Float = { it.length.toFloat() * 10f }
+        // Empty title with fitting suffix passes through
+        assertEquals(" · today", GlanceRenderer.ellipsizeAgendaText("", " · today", 500f, measure))
+        // Absurdly narrow: title gives way entirely but suffix survives with ellipsis
+        assertEquals("… · today", GlanceRenderer.ellipsizeAgendaText("Long event title here", " · today", 90f, measure))
+    }
+
+    @Test
+    fun testEllipsizeToWidthGeneric() {
+        val measure: (String) -> Float = { it.length.toFloat() * 10f }
+        assertEquals("abc", GlanceRenderer.ellipsizeToWidth("abc", 30f, measure))
+        assertEquals("a…", GlanceRenderer.ellipsizeToWidth("abc", 29f, measure))
+        assertEquals("ab…", GlanceRenderer.ellipsizeToWidth("abcdef", 39f, measure))
+        assertEquals("", GlanceRenderer.ellipsizeToWidth("", 100f, measure))
+        assertEquals("…", GlanceRenderer.ellipsizeToWidth("abc", 0f, measure))
+    }
+
+    @Test
+    fun testEffectiveWidgetWidthCalculation() {
+        // Both minW and maxW equal
+        assertEquals(360, GlanceRenderer.resolveEffectiveWidth(360, 360))
+
+        // maxW is landscape width (> 600dp), minW is actual portrait width
+        assertEquals(360, GlanceRenderer.resolveEffectiveWidth(360, 800))
+
+        // Only minW set (maxW = 0)
+        assertEquals(320, GlanceRenderer.resolveEffectiveWidth(320, 0))
+
+        // Only maxW set (minW = 0)
+        assertEquals(340, GlanceRenderer.resolveEffectiveWidth(0, 340))
+
+        // Neither set
+        assertEquals(0, GlanceRenderer.resolveEffectiveWidth(0, 0))
+    }
+
+    @Test
+    fun testPickFreshProviderPrefersNetwork() {
+        // Network first: fast, indoor, suits coarse accuracy
+        assertEquals("network", com.rudra.one.widget.data.WeatherHelper.pickFreshProvider(true, true))
+        assertEquals("network", com.rudra.one.widget.data.WeatherHelper.pickFreshProvider(true, false))
+        // GPS only when network is off
+        assertEquals("gps", com.rudra.one.widget.data.WeatherHelper.pickFreshProvider(false, true))
+        // Nothing enabled -> caller falls back to last-known chain
+        assertEquals(null, com.rudra.one.widget.data.WeatherHelper.pickFreshProvider(false, false))
+    }
+
+    @Test
+    fun testCalendarQueryGenerationLatestWins() {
+        val first = GlanceCache.claimCalendarQuery()
+        assertEquals(true, GlanceCache.isLatestCalendarQuery(first))
+        val second = GlanceCache.claimCalendarQuery()
+        assertEquals(true, second > first)
+        // Older overlapping query must not publish over the newer one
+        assertEquals(false, GlanceCache.isLatestCalendarQuery(first))
+        assertEquals(true, GlanceCache.isLatestCalendarQuery(second))
+    }
+
+    @Test
+    fun testFixReuseBoundary() {
+        // 10-min reuse window: fresh inside, stale at the boundary
+        assertEquals(true, com.rudra.one.widget.data.WeatherHelper.isFixReusable(0L, 599_999L))
+        assertEquals(false, com.rudra.one.widget.data.WeatherHelper.isFixReusable(0L, 600_000L))
+        assertEquals(false, com.rudra.one.widget.data.WeatherHelper.isFixReusable(0L, 3_600_000L))
+    }
+
+    @Test
+    fun testEllipsizeAgendaTrimsTrailingSpaces() {
+        val measure: (String) -> Float = { it.length.toFloat() * 10f }
+        assertEquals("Dentist · 6 pm", GlanceRenderer.ellipsizeAgendaText("Dentist   ", " · 6 pm", 500f, measure))
+    }
+
+    @Test
+    fun testWidgetPaddingEndMatchesAgendaWidthBudget() {
+        val file = java.io.File("src/main/res/layout/widget_niagara_glance.xml").let {
+            if (it.exists()) it else java.io.File("app/src/main/res/layout/widget_niagara_glance.xml")
+        }
+        assertTrue("widget_niagara_glance.xml must exist", file.exists())
+        val xml = file.readText()
+        // Locks the WIDGET_PADDING_END_DP budget constant used for agenda truncation
+        assertTrue("glance layout paddingEnd must be 20dp", xml.contains("android:paddingEnd=\"20dp\""))
     }
 
     @Test
