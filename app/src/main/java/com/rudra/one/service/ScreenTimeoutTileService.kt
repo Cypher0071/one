@@ -78,7 +78,7 @@ class ScreenTimeoutTileService : TileService() {
         val newTimeout = ScreenTimeoutHelper.toggleTimeout(this, manageService = true)
 
         if (newTimeout != null) {
-            updateTileState()
+            updateTileState(if (wasActive) newTimeout else null)
             val verbose = if (!wasActive) {
                 ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.getActualAppliedTimeout(this))
             } else {
@@ -135,9 +135,6 @@ class ScreenTimeoutTileService : TileService() {
                     tile.label = getString(R.string.tile_label_with_value, subtitle)
                 }
                 tile.contentDescription = getString(R.string.tile_content_desc, subtitle)
-
-                // Ensure alarm is intact if the process was restarted (no FGS start here).
-                ScreenTimeoutHelper.ensureActiveSession(this, allowServiceStart = false)
             } else {
                 tile.state = Tile.STATE_INACTIVE
                 val timeout = overrideTimeout ?: currentSystemTimeout

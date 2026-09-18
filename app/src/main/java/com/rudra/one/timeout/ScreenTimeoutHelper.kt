@@ -141,8 +141,7 @@ object ScreenTimeoutHelper {
 
     /**
      * Set the system screen off timeout in milliseconds.
-     * Returns true only if the value was verified via read-back; this keeps callers honest
-     * on OEMs that clamp or reject the requested value.
+     * Returns true if successfully written to Settings.System, false otherwise.
      */
     fun setTimeout(context: Context, timeoutMs: Int): Boolean {
         if (!hasWriteSettingsPermission(context)) {
@@ -161,14 +160,9 @@ object ScreenTimeoutHelper {
         }
 
         val readBack = getCurrentTimeout(context)
-        val verified = putSuccess && readBack == timeoutMs
-        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, verified=$verified")
+        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess")
 
-        if (verified) {
-            notifyTileService(context)
-        }
-
-        return verified
+        return putSuccess
     }
 
     /**
@@ -248,11 +242,13 @@ object ScreenTimeoutHelper {
 
     /**
      * Retrieves the actual timeout applied when active (e.g. 30m or clamped 10m).
+     * Guarantees that only extended timeouts (30m or clamped 10m) are returned; falls back
+     * to [TIMEOUT_30M] if SharedPreferences holds an invalid or non-extended value (e.g. 15s).
      */
     fun getActualAppliedTimeout(context: Context): Int {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val applied = prefs.getInt(KEY_ACTUAL_TIMEOUT, TIMEOUT_30M)
-        return if (applied > 0) applied else TIMEOUT_30M
+        return if (isExtendedTimeout(applied)) applied else TIMEOUT_30M
     }
 
     /**
@@ -330,6 +326,7 @@ object ScreenTimeoutHelper {
         prefs.edit()
             .putBoolean(KEY_TILE_ACTIVE, true)
             .putLong(KEY_ACTIVATED_AT, System.currentTimeMillis())
+            .putInt(KEY_ACTUAL_TIMEOUT, TIMEOUT_30M)
             .commit()
 
         // Schedule auto-expire exact alarm (inexact fallback when permission is missing).
@@ -344,22 +341,16 @@ object ScreenTimeoutHelper {
         // Attempt system setting write with clamping & fallback.
         var appliedTimeout = TIMEOUT_30M
         if (hasWriteSettingsPermission(context)) {
-            if (setTimeout(context, TIMEOUT_30M)) {
-                appliedTimeout = TIMEOUT_30M
-            } else {
-                val readBack = getCurrentTimeout(context)
-                if (readBack in 590_000..610_000) {
-                    Log.i(TAG, "ColorOS/OEM clamped SCREEN_OFF_TIMEOUT to 10m ($readBack ms)")
-                    appliedTimeout = readBack
-                } else {
-                    Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack); falling back to 10m ($TIMEOUT_10M)")
-                    appliedTimeout = if (setTimeout(context, TIMEOUT_10M)) {
-                        TIMEOUT_10M
-                    } else {
-                        // Neither write verified: keep whatever the system actually holds so
-                        // the tile, prefs, and toast never claim a value that isn't real.
-                        getCurrentTimeout(context).takeIf { it > 0 } ?: TIMEOUT_30M
-                    }
+            val success30m = setTimeout(context, TIMEOUT_30M)
+            val readBack = getCurrentTimeout(context)
+            if (readBack in 590_000..610_000) {
+                Log.i(TAG, "ColorOS/OEM clamped SCREEN_OFF_TIMEOUT to 10m ($readBack ms)")
+                appliedTimeout = readBack
+            } else if (!success30m && !is30mActive(readBack)) {
+                Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack); attempting 10m fallback ($TIMEOUT_10M)")
+                if (setTimeout(context, TIMEOUT_10M)) {
+                    val fallbackReadBack = getCurrentTimeout(context)
+                    appliedTimeout = if (fallbackReadBack in 590_000..610_000) fallbackReadBack else TIMEOUT_10M
                 }
             }
         }
@@ -596,6 +587,7 @@ object ScreenTimeoutHelper {
                     Log.i(TAG, "OEM reverted SCREEN_OFF_TIMEOUT to $current ms; re-asserting $applied ms")
                     lastReassertAtMs = now
                     setTimeout(context, applied)
+                    notifyTileService(context)
                 }
             }
         }

@@ -25,6 +25,7 @@ class ScreenTimeoutLogicTest {
     fun isExtendedTimeout_coversClamped10m() {
         assertTrue(ScreenTimeoutHelper.isExtendedTimeout(1_800_000))
         assertTrue(ScreenTimeoutHelper.isExtendedTimeout(600_000))
+        assertFalse(ScreenTimeoutHelper.isExtendedTimeout(15_000))
         assertFalse(ScreenTimeoutHelper.isExtendedTimeout(30_000))
         assertFalse(ScreenTimeoutHelper.isExtendedTimeout(120_000))
     }
@@ -64,5 +65,19 @@ class ScreenTimeoutLogicTest {
         assertEquals("30 minutes", ScreenTimeoutHelper.formatTimeoutVerbose(1_800_000))
         // OEM rounding near 30m still reads as 30 minutes.
         assertEquals("30 minutes", ScreenTimeoutHelper.formatTimeoutVerbose(1_799_999))
+    }
+
+    @Test
+    fun isExtendedTimeout_rejectsAllStandardNonExtendedTimeouts() {
+        val nonExtended = listOf(1_000, 5_000, 10_000, 15_000, 30_000, 60_000, 120_000, 300_000, 0, -1)
+        for (timeout in nonExtended) {
+            assertFalse("Timeout $timeout ms should NOT be considered extended", ScreenTimeoutHelper.isExtendedTimeout(timeout))
+        }
+
+        // Clamped 10m range (590k..610k) and 30m range (1790k..1810k) must be extended
+        val extended = listOf(590_000, 595_000, 600_000, 605_000, 610_000, 1_790_000, 1_800_000, 1_810_000)
+        for (timeout in extended) {
+            assertTrue("Timeout $timeout ms SHOULD be considered extended", ScreenTimeoutHelper.isExtendedTimeout(timeout))
+        }
     }
 }
