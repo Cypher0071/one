@@ -35,6 +35,15 @@ object ScreenTimeoutHelper {
     const val REASSERT_DEBOUNCE_MS = 3_000L
     const val MAX_REASSERT_ATTEMPTS = 3
 
+    /**
+     * Bounded read-back retries inside [setTimeout] when the first immediate verification
+     * fails. Realme/ColorOS can apply Settings writes asynchronously, so one stale read must
+     * not declare failure. Happy path (first read verifies) performs zero extra reads.
+     * Worst-case added latency is ATTEMPTS * DELAY (failure path only — never on success).
+     */
+    const val VERIFY_REREAD_ATTEMPTS = 3
+    const val VERIFY_REREAD_DELAY_MS = 100L
+
     const val TIMEOUT_15S = 15_000
     const val TIMEOUT_30S = 30_000
     const val TIMEOUT_10M = 600_000
@@ -269,6 +278,12 @@ object ScreenTimeoutHelper {
     /**
      * Set the system screen off timeout in milliseconds.
      * Returns true if successfully written and verified against system settings, false otherwise.
+     *
+     * A failing first verification is followed by bounded re-reads before concluding failure:
+     * Realme/ColorOS can apply the write asynchronously, and a single stale read-back once
+     * caused a false "Failed..." toast from the QS tile while the value had actually applied
+     * (the in-app retry then trivially succeeded). The happy path is untouched — zero extra
+     * reads and zero added latency when the first read verifies.
      */
     fun setTimeout(context: Context, timeoutMs: Int): Boolean {
         if (!hasWriteSettingsPermission(context)) {
@@ -289,11 +304,47 @@ object ScreenTimeoutHelper {
             return false
         }
 
-        val readBack = getCurrentTimeout(context)
-        val verified = isTimeoutVerified(requested = timeoutMs, actual = readBack)
-        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, verified=$verified")
+        var readBack = getCurrentTimeout(context)
+        var verified = isTimeoutVerified(requested = timeoutMs, actual = readBack)
+        var rereads = 0
+        while (!verified && rereads < VERIFY_REREAD_ATTEMPTS) {
+            try {
+                Thread.sleep(VERIFY_REREAD_DELAY_MS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
+            readBack = getCurrentTimeout(context)
+            verified = isTimeoutVerified(requested = timeoutMs, actual = readBack)
+            rereads++
+        }
+        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, verified=$verified (rereads=$rereads)")
 
         return verified
+    }
+
+    /**
+     * Whether an unverified write should be re-verified once because the latest read-back
+     * already holds the requested value (async-provider stale-read race, not a rejection).
+     *
+     * The re-verify itself performs a real put + verify, so a flipped flag always reflects a
+     * genuinely confirmed write — never blind trust of the read-back. Restore bookkeeping
+     * stays coherent either way: it was already decided from the pre-write read, so a
+     * pre-existing extended default keeps KEY_SETTING_CHANGED=false (deactivate leaves it
+     * untouched) while a landed write keeps the saved original (deactivate restores it).
+     */
+    fun shouldReverifyWrite(success: Boolean, readBack: Int, requested: Int): Boolean {
+        return !success && isTimeoutVerified(requested, readBack)
+    }
+
+    /**
+     * Whether the 10m OEM-clamp fallback write should be attempted: only when 30m neither
+     * succeeded nor is already visible in the system. A visible 10m means the device sits on
+     * a clamped/pre-existing value — the strict path resolves that to null rather than
+     * claiming it (see [resolveAppliedTimeout]).
+     */
+    fun shouldAttempt10mFallback(success30m: Boolean, readBack30m: Int): Boolean {
+        return !success30m && !is30mActive(readBack30m) && readBack30m !in 590_000..610_000
     }
 
     /**
@@ -489,16 +540,31 @@ object ScreenTimeoutHelper {
         }
 
         // Attempt system setting write with clamping & fallback BEFORE committing active state!
-        val success30m = setTimeout(context, TIMEOUT_30M)
-        val readBack30m = getCurrentTimeout(context)
+        // Async-provider tolerance: setTimeout already re-reads on a stale first read-back; if
+        // the fresh read still shows the target despite an unverified flag, re-verify once with
+        // a real put + verify (now stable) instead of failing with a misleading toast.
+        var success30m = setTimeout(context, TIMEOUT_30M)
+        var readBack30m = getCurrentTimeout(context)
+        if (shouldReverifyWrite(success30m, readBack30m, TIMEOUT_30M)) {
+            Log.i(TAG, "30m read-back already at target ($readBack30m ms) despite unverified write; re-verifying once")
+            success30m = setTimeout(context, TIMEOUT_30M)
+            readBack30m = getCurrentTimeout(context)
+        }
 
         var success10m = false
         var readBack10m = readBack30m
 
-        if (!success30m && !is30mActive(readBack30m) && readBack30m !in 590_000..610_000) {
+        if (shouldAttempt10mFallback(success30m, readBack30m)) {
             Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack30m); attempting 10m fallback ($TIMEOUT_10M)")
             success10m = setTimeout(context, TIMEOUT_10M)
             readBack10m = getCurrentTimeout(context)
+            // Safe: pre-existing 10m defaults read back as 10m above and skip this fallback
+            // entirely, so a verifying read-back in here proves OUR 10m write landed.
+            if (shouldReverifyWrite(success10m, readBack10m, TIMEOUT_10M)) {
+                Log.i(TAG, "10m read-back already at target ($readBack10m ms) despite unverified write; re-verifying once")
+                success10m = setTimeout(context, TIMEOUT_10M)
+                readBack10m = getCurrentTimeout(context)
+            }
         }
 
         val appliedTimeout = resolveAppliedTimeout(

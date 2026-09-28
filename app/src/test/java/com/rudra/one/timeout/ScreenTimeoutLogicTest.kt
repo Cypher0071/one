@@ -377,4 +377,37 @@ class ScreenTimeoutLogicTest {
         assertFalse(ScreenTimeoutHelper.isTimeoutVerified(600_000, 15_000))
         assertFalse(ScreenTimeoutHelper.isTimeoutVerified(15_000, 30_000))
     }
+
+    @Test
+    fun shouldReverifyWrite_tileFalseNegativeScenario() {
+        // THE reported bug: QS tile tap wrote 30m (landed), the immediate verify raced a
+        // stale read, but the fresh read-back already proves 30m -> must re-verify, not fail.
+        assertTrue(ScreenTimeoutHelper.shouldReverifyWrite(false, 1_800_000, 1_800_000))
+        // OEM rounding near 30m still counts as the target holding.
+        assertTrue(ScreenTimeoutHelper.shouldReverifyWrite(false, 1_795_000, 1_800_000))
+        // Already-successful writes never re-verify.
+        assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(true, 1_800_000, 1_800_000))
+        // Genuinely rejected 30m (system still at 30s) -> 10m-fallback path, not re-verify.
+        assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(false, 30_000, 1_800_000))
+        // Pre-existing 10m default + failed 30m write -> strict null path (locked behavior).
+        assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(false, 600_000, 1_800_000))
+        // 10m fallback leg: landed-but-raced 10m re-verifies; truly missing 10m does not.
+        assertTrue(ScreenTimeoutHelper.shouldReverifyWrite(false, 600_000, 600_000))
+        assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(false, 30_000, 600_000))
+        assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(true, 600_000, 600_000))
+    }
+
+    @Test
+    fun shouldAttempt10mFallback_gating() {
+        assertFalse(ScreenTimeoutHelper.shouldAttempt10mFallback(true, 1_800_000))
+        assertFalse(ScreenTimeoutHelper.shouldAttempt10mFallback(true, 30_000))
+        // Landed (or pre-existing) 30m visible -> no fallback; re-verify path owns it.
+        assertFalse(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 1_800_000))
+        // Already sitting on 10m -> strict null path (locked behavior), never a 10m write.
+        assertFalse(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 600_000))
+        assertFalse(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 605_000))
+        // Genuinely rejected 30m (system at 15s/30s) -> fallback allowed.
+        assertTrue(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 30_000))
+        assertTrue(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 15_000))
+    }
 }
