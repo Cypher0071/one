@@ -20,9 +20,20 @@ class ScreenTimeoutReceiver : BroadcastReceiver() {
         Log.d(TAG, "onReceive: action=$action")
 
         if (action == ACTION_TIMEOUT_EXPIRED) {
-            Log.i(TAG, "Screen timeout 30m duration reached; auto-deactivating and restoring original timeout")
-            ScreenTimeoutHelper.deactivate(context)
-            ScreenTimeoutHelper.notifyTileService(context)
+            // Never starts FGS here: alarm expiry is a background context on Android 12+.
+            try {
+                Log.i(TAG, "Screen timeout 30m duration reached; auto-deactivating and restoring original timeout")
+                ScreenTimeoutHelper.deactivate(context)
+                ScreenTimeoutHelper.notifyTileService(context)
+            } catch (e: SecurityException) {
+                Log.w(TAG, "Missing permission during auto-expire deactivate; notified tile without restore", e)
+                try {
+                    ScreenTimeoutHelper.notifyTileService(context)
+                } catch (_: Exception) {
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to handle timeout expiry", e)
+            }
         }
     }
 

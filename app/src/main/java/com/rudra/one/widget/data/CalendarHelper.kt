@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.database.Cursor
 import android.net.Uri
 import android.provider.CalendarContract
+import android.util.Log
 import androidx.core.content.ContextCompat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -117,7 +118,7 @@ object CalendarHelper {
                 }
             }
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w("CalendarHelper", "queryEligibleEvents failed", e)
         } finally {
             cursor?.close()
         }

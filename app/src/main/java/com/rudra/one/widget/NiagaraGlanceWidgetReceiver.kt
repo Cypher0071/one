@@ -13,6 +13,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import com.rudra.one.widget.data.BatteryHelper
 import com.rudra.one.widget.data.CalendarHelper
 import com.rudra.one.widget.data.WeatherHelper
@@ -134,6 +135,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
     companion object {
         const val ACTION_FORCE_UPDATE = "com.rudra.one.widget.ACTION_FORCE_UPDATE"
+        private const val TAG = "NiagaraGlanceReceiver"
 
         private const val SCREEN_ON_DEBOUNCE_MS = 10_000L
         private const val MINUTE_ALARM_REQUEST = 4401
@@ -174,7 +176,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     val views = GlanceRenderer.build(app, snap, effectiveH, effectiveW)
                     mgr.updateAppWidget(id, views)
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.w(TAG, "updateAppWidget failed for id=$id", e)
                 }
             }
         }
@@ -262,7 +264,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     }
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.w(TAG, "pushFull failed", e)
                     mainHandler.post { pushFast(app, force = true) }
                 } finally {
                     try {
@@ -285,7 +287,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     GlanceCache.publishCalendarResult(app, gen, details)
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
-                    e.printStackTrace()
+                    Log.w(TAG, "refreshCalendar failed", e)
                 }
             }
         }

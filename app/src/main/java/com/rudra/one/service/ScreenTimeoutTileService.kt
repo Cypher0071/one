@@ -74,6 +74,16 @@ class ScreenTimeoutTileService : TileService() {
         }
 
         val wasActive = ScreenTimeoutHelper.isTileActive(this)
+        if (!wasActive && ScreenTimeoutHelper.isPowerSaveMode(this)) {
+            Toast.makeText(
+                this,
+                getString(R.string.screen_timeout_power_save_toast),
+                Toast.LENGTH_LONG
+            ).show()
+            updateTileState()
+            return
+        }
+
         // User tap = foreground interaction: starting the keep-awake FGS is allowed here.
         val newTimeout = ScreenTimeoutHelper.toggleTimeout(this, manageService = true)
 
@@ -158,10 +168,6 @@ class ScreenTimeoutTileService : TileService() {
             override fun onChange(selfChange: Boolean) {
                 super.onChange(selfChange)
                 if (!ScreenTimeoutHelper.isTileActive(this@ScreenTimeoutTileService)) {
-                    val current = ScreenTimeoutHelper.getCurrentTimeout(this@ScreenTimeoutTileService)
-                    if (current > 0 && !ScreenTimeoutHelper.isExtendedTimeout(current)) {
-                        ScreenTimeoutHelper.saveOriginalTimeout(this@ScreenTimeoutTileService, current)
-                    }
                     updateTileState()
                 } else {
                     // Active session: let the throttled repair path decide whether the OEM

@@ -152,7 +152,6 @@ fun OneAppScreen() {
         mutableStateOf(ScreenTimeoutHelper.hasWriteSettingsPermission(context))
     }
 
-    var timeoutTick by remember { mutableStateOf(0) }
     var isTimeoutActive by remember { mutableStateOf(false) }
     var currentTimeoutMs by remember { mutableStateOf(ScreenTimeoutHelper.TIMEOUT_30S) }
     var remainingMs by remember { mutableStateOf(0L) }
@@ -164,17 +163,20 @@ fun OneAppScreen() {
         remainingMs = ScreenTimeoutHelper.getRemainingTimeMs(context)
     }
 
-    // Initial sync (runs once per composition entry).
+    // Initial sync (runs once per composition entry). Poll loop skips recompose when
+    // visible state is unchanged: only refresh when the active flag or the
+    // remaining minute-bucket changed, so idle UI does not recompose every 5s.
     LaunchedEffect(Unit) {
         refreshTimeoutState()
         while (true) {
             delay(5_000)
-            timeoutTick++
-            if (ScreenTimeoutHelper.isTileActive(context)) {
-                refreshTimeoutState()
-            } else if (isTimeoutActive) {
+            val nowActive = ScreenTimeoutHelper.isTileActive(context)
+            val nowBucket = ScreenTimeoutHelper.getRemainingTimeMs(context) / 60_000L
+            val prevBucket = remainingMs / 60_000L
+            if (nowActive != isTimeoutActive || nowBucket != prevBucket) {
                 refreshTimeoutState()
             }
+            // Else idle and unchanged: skip recompose entirely.
         }
     }
 
@@ -303,9 +305,32 @@ fun OneAppScreen() {
                         ScreenTimeoutHelper.openWriteSettings(context)
                     } else {
                         if (ScreenTimeoutHelper.isTileActive(context)) {
-                            ScreenTimeoutHelper.deactivate(context)
+                            val restored = ScreenTimeoutHelper.deactivate(context)
+                            Toast.makeText(
+                                context,
+                                context.getString(
+                                    R.string.screen_timeout_set_toast,
+                                    ScreenTimeoutHelper.formatTimeoutVerbose(restored)
+                                ),
+                                Toast.LENGTH_SHORT
+                            ).show()
                         } else {
-                            ScreenTimeoutHelper.activate(context, manageService = true)
+                            if (ScreenTimeoutHelper.isPowerSaveMode(context)) {
+                                Toast.makeText(
+                                    context,
+                                    context.getString(R.string.screen_timeout_power_save_toast),
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            } else {
+                                val applied = ScreenTimeoutHelper.activate(context, manageService = true)
+                                if (applied == null) {
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(R.string.screen_timeout_failed_toast),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
                         }
                         refreshTimeoutState()
                     }
@@ -360,6 +385,8 @@ fun OneAppScreen() {
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // TODO(i18n): extract hardcoded PermissionCard titles/descriptions to
+            // strings.xml. Kept inline for now to avoid breaking UI.
             // Screen Timeout Quick Settings Tile Permission Card
             PermissionCard(
                 title = "Screen Timeout Quick Tile",

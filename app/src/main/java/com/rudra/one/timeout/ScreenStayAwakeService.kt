@@ -5,12 +5,18 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.database.ContentObserver
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
+import android.provider.Settings
 import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
@@ -25,13 +31,21 @@ import com.rudra.one.R
  * freezing). A WakeLock held there is released on process death, so the "hardware
  * guarantee" must live in a foreground service with an ongoing notification instead.
  *
+ * Uses SCREEN_DIM_WAKE_LOCK (allows natural dimming without burning 100% full brightness)
+ * without ON_AFTER_RELEASE (which would wake the screen on release in pockets).
+ * Dynamically releases the WakeLock on SCREEN_OFF and re-acquires on SCREEN_ON to prevent
+ * ColorOS/OEM background killers from killing the service for screen wake lock leaks.
+ *
  * Started ONLY from user-visible entry points (tile tap after unlock, in-app button,
  * notification action). Never from boot receivers or app cold start: Android 12+
  * throws ForegroundServiceStartNotAllowedException for background starts.
  */
 class ScreenStayAwakeService : Service() {
 
+    private val handler = Handler(Looper.getMainLooper())
     private var wakeLock: PowerManager.WakeLock? = null
+    private var screenStateReceiver: BroadcastReceiver? = null
+    private var timeoutObserver: ContentObserver? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -39,6 +53,10 @@ class ScreenStayAwakeService : Service() {
         super.onCreate()
         isRunning = true
         createChannel()
+        // Deferred: startForeground happens in onStartCommand after session validation
+        // to avoid a transient "active" flap when the session already expired (remaining==0).
+        registerScreenStateReceiver()
+        registerTimeoutObserver()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -51,8 +69,15 @@ class ScreenStayAwakeService : Service() {
             }
             ACTION_START, null -> {
                 // Null intent = system restart: only resume if the session is still valid.
-                if (!ScreenTimeoutHelper.isTileActive(this)) {
-                    Log.i(TAG, "No active session; stopping")
+                // Validation happens BEFORE any startForeground to avoid a transient
+                // "active" flap when the session already expired (remaining==0).
+                if (!ScreenTimeoutHelper.isTileActive(this) || ScreenTimeoutHelper.isPowerSaveMode(this)) {
+                    Log.i(TAG, "No active session or Battery Saver on; stopping without startForeground")
+                    stopSelf()
+                    return START_NOT_STICKY
+                }
+                if (ScreenTimeoutHelper.getRemainingTimeMs(this) <= 0) {
+                    Log.i(TAG, "Session expired (remaining==0); stopping without startForeground")
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -69,6 +94,9 @@ class ScreenStayAwakeService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        Log.i(TAG, "onDestroy; unregistering receivers, releasing WakeLock")
+        unregisterScreenStateReceiver()
+        unregisterTimeoutObserver()
         releaseWakeLock()
         isRunning = false
         try {
@@ -81,17 +109,44 @@ class ScreenStayAwakeService : Service() {
     private fun acquireWakeLockForRemaining() {
         try {
             releaseWakeLock()
-            val remaining = ScreenTimeoutHelper.getRemainingTimeMs(this).coerceAtLeast(60_000L)
+            if (!ScreenTimeoutHelper.isTileActive(this)) {
+                stopSelf()
+                return
+            }
+            if (ScreenTimeoutHelper.isPowerSaveMode(this)) {
+                Log.i(TAG, "Battery Saver is active; deactivating stay-awake session and stopping service")
+                ScreenTimeoutHelper.deactivate(this)
+                stopSelf()
+                return
+            }
+            val remaining = ScreenTimeoutHelper.getRemainingTimeMs(this)
+            if (remaining <= 0) {
+                Log.i(TAG, "No remaining session time; stopping without acquiring WakeLock")
+                stopSelf()
+                return
+            }
             val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+
+            val isInteractive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+                pm.isInteractive
+            } else {
+                @Suppress("DEPRECATION")
+                pm.isScreenOn
+            }
+            if (!isInteractive) {
+                Log.d(TAG, "Screen is currently off; deferring stay-awake WakeLock acquisition until screen turns on")
+                return
+            }
+
             @Suppress("DEPRECATION")
             val lock = pm.newWakeLock(
-                PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ON_AFTER_RELEASE,
+                PowerManager.SCREEN_DIM_WAKE_LOCK,
                 "One:ScreenStayAwake"
             )
             lock.setReferenceCounted(false)
             lock.acquire(remaining)
             wakeLock = lock
-            Log.d(TAG, "Stay-awake WakeLock acquired for ${remaining}ms")
+            Log.d(TAG, "Stay-awake WakeLock acquired for ${remaining}ms (SCREEN_DIM_WAKE_LOCK)")
         } catch (e: Exception) {
             Log.w(TAG, "Could not acquire stay-awake WakeLock", e)
         }
@@ -100,7 +155,7 @@ class ScreenStayAwakeService : Service() {
     @Synchronized
     private fun releaseWakeLock() {
         try {
-            wakeLock?.let { if (it.isHeld) it.release() }
+            wakeLock?.let { if (it.isHeld) { it.release(); Log.d(TAG, "Stay-awake WakeLock released") } }
         } catch (e: Exception) {
             Log.w(TAG, "Error releasing stay-awake WakeLock", e)
         } finally {
@@ -108,10 +163,108 @@ class ScreenStayAwakeService : Service() {
         }
     }
 
+    private fun registerScreenStateReceiver() {
+        if (screenStateReceiver != null) return
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent?) {
+                when (intent?.action) {
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        if (ScreenTimeoutHelper.isPowerSaveMode(context)) {
+                            Log.i(TAG, "Battery Saver turned on; deactivating stay-awake session and stopping service")
+                            ScreenTimeoutHelper.deactivate(this@ScreenStayAwakeService)
+                            stopSelf()
+                        }
+                    }
+                    Intent.ACTION_SCREEN_OFF -> {
+                        Log.d(TAG, "Screen turned off; releasing wake lock to save battery and avoid OEM kill")
+                        releaseWakeLock()
+                    }
+                    Intent.ACTION_SCREEN_ON,
+                    Intent.ACTION_USER_PRESENT -> {
+                        if (!ScreenTimeoutHelper.isTileActive(this@ScreenStayAwakeService) ||
+                            ScreenTimeoutHelper.isPowerSaveMode(this@ScreenStayAwakeService)
+                        ) {
+                            if (ScreenTimeoutHelper.isPowerSaveMode(this@ScreenStayAwakeService)) {
+                                ScreenTimeoutHelper.deactivate(this@ScreenStayAwakeService)
+                            }
+                            stopSelf()
+                        } else {
+                            Log.d(TAG, "Screen turned on; reacquiring wake lock for remaining session")
+                            acquireWakeLockForRemaining()
+                            startForegroundWithNotification()
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                registerReceiver(receiver, filter, Context.RECEIVER_NOT_EXPORTED)
+            } else {
+                registerReceiver(receiver, filter)
+            }
+            screenStateReceiver = receiver
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register screen state receiver", e)
+        }
+    }
+
+    private fun unregisterScreenStateReceiver() {
+        screenStateReceiver?.let {
+            try {
+                unregisterReceiver(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister screen state receiver", e)
+            }
+            screenStateReceiver = null
+        }
+    }
+
+    private fun registerTimeoutObserver() {
+        if (timeoutObserver != null) return
+        val observer = object : ContentObserver(handler) {
+            override fun onChange(selfChange: Boolean) {
+                super.onChange(selfChange)
+                if (ScreenTimeoutHelper.isTileActive(this@ScreenStayAwakeService)) {
+                    ScreenTimeoutHelper.ensureActiveSession(
+                        this@ScreenStayAwakeService,
+                        allowServiceStart = false
+                    )
+                } else {
+                    stopSelf()
+                }
+            }
+        }
+        try {
+            val uri = Settings.System.getUriFor(Settings.System.SCREEN_OFF_TIMEOUT) ?: return
+            contentResolver.registerContentObserver(uri, false, observer)
+            timeoutObserver = observer
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to register ContentObserver for SCREEN_OFF_TIMEOUT", e)
+        }
+    }
+
+    private fun unregisterTimeoutObserver() {
+        timeoutObserver?.let {
+            try {
+                contentResolver.unregisterContentObserver(it)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to unregister ContentObserver", e)
+            }
+            timeoutObserver = null
+        }
+    }
+
     private fun startForegroundWithNotification() {
         val remaining = ScreenTimeoutHelper.getRemainingTimeMs(this)
         val remainingText = if (remaining > 0) {
-            val mins = (remaining / 60_000L).toInt().coerceAtLeast(1)
+            val mins = ((remaining + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
             "$mins min left"
         } else {
             "active"
@@ -158,7 +311,8 @@ class ScreenStayAwakeService : Service() {
         try {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
         } catch (e: Exception) {
-            Log.w(TAG, "startForeground failed", e)
+            Log.w(TAG, "startForeground denied; stopping to avoid background linger", e)
+            stopSelf()
         }
     }
 

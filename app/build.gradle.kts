@@ -12,8 +12,8 @@ android {
         applicationId = "com.rudra.one"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.0.34"
+        versionCode = 36
+        versionName = "1.0.35"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -23,9 +23,25 @@ android {
             val keystoreFile = file("keystore/release.jks")
             if (keystoreFile.exists()) {
                 storeFile = keystoreFile
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: "one_superapp_pass"
+                // No hardcoded password fallbacks. Fail fast ONLY when actually
+                // building a publishable release; unit tests / debug builds must
+                // not require signing env. Detect release tasks lazily.
+                val isReleaseBuild = gradle.startParameter.taskNames.any {
+                    it.contains("Release", ignoreCase = true)
+                }
+                val storePw = System.getenv("KEYSTORE_PASSWORD")
+                val keyPw = System.getenv("KEY_PASSWORD")
+                if (storePw.isNullOrEmpty() || keyPw.isNullOrEmpty()) {
+                    if (isReleaseBuild) {
+                        error("Missing KEYSTORE_PASSWORD / KEY_PASSWORD env vars for release signing (keystore/release.jks exists). Set them in your environment; never commit secrets.")
+                    } else {
+                        logger.warn("WARNING: KEYSTORE_PASSWORD/KEY_PASSWORD not set - release signing config will use debug fallback for non-release tasks (test/debug). Release builds will fail fast until env is set.")
+                    }
+                }
+                storePassword = storePw?.takeIf { it.isNotEmpty() } ?: "debug-fallback-not-for-release"
+                // Key alias is not a secret, so a default is safe here.
                 keyAlias = System.getenv("KEY_ALIAS") ?: "one_release"
-                keyPassword = System.getenv("KEY_PASSWORD") ?: "one_superapp_pass"
+                keyPassword = keyPw?.takeIf { it.isNotEmpty() } ?: "debug-fallback-not-for-release"
                 enableV1Signing = true
                 enableV2Signing = true
                 enableV3Signing = true
@@ -46,6 +62,10 @@ android {
             if (keystoreFile.exists()) {
                 signingConfig = signingConfigs.getByName("release")
             } else {
+                // Loud warning: release is falling back to debug signing (dev devices
+                // only). Publishable builds need keystore/release.jks + env passwords.
+                logger.warn("WARNING: keystore/release.jks not found - release build falling back to debug signing. Release APKs will NOT be publishable/updatable.")
+                println("WARNING: keystore/release.jks not found - release build falling back to debug signing. Set up release keystore + KEYSTORE_PASSWORD/KEY_PASSWORD env vars for publishable builds.")
                 signingConfig = signingConfigs.getByName("debug")
             }
         }

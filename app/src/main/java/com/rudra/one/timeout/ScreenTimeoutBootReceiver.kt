@@ -22,13 +22,24 @@ class ScreenTimeoutBootReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent?) {
         when (intent?.action) {
+            Intent.ACTION_LOCKED_BOOT_COMPLETED -> {
+                // Credential-encrypted storage is still locked; prefs/Settings are
+                // unavailable. Defer repair to BOOT_COMPLETED after unlock.
+                // Never starts FGS here.
+                Log.i(TAG, "Locked boot; deferring session repair until unlock")
+            }
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED,
-            Intent.ACTION_LOCKED_BOOT_COMPLETED,
             "android.intent.action.QUICKBOOT_POWERON" -> {
                 Log.i(TAG, "Boot/package event; repairing stay-awake session if active")
-                ScreenTimeoutHelper.ensureActiveSession(context, allowServiceStart = false)
-                ScreenTimeoutHelper.notifyTileService(context)
+                try {
+                    // allowServiceStart=false: re-assert setting + alarm only, never
+                    // start FGS from background (Android 12+ restriction).
+                    ScreenTimeoutHelper.ensureActiveSession(context, allowServiceStart = false)
+                    ScreenTimeoutHelper.notifyTileService(context)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to repair stay-awake session after boot", e)
+                }
             }
         }
     }

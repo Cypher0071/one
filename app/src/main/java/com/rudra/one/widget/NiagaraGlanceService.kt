@@ -19,6 +19,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.CalendarContract
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.rudra.one.MainActivity
@@ -56,6 +57,7 @@ class NiagaraGlanceService : Service() {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        Log.i(TAG, "onCreate; starting live sync")
         GlanceRenderer.preloadFonts(this)
         val pm = getSystemService(android.os.PowerManager::class.java)
         wakeLock = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "one:NiagaraGlanceLiveSync")?.apply {
@@ -70,6 +72,7 @@ class NiagaraGlanceService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val ids = widgetIds(this)
         if (ids.isEmpty()) {
+            Log.i(TAG, "No widgets; stopping")
             stopSelf()
             return START_NOT_STICKY
         }
@@ -83,14 +86,19 @@ class NiagaraGlanceService : Service() {
 
     override fun onDestroy() {
         super.onDestroy()
+        Log.i(TAG, "onDestroy; unregistering receivers, releasing WakeLock")
         isRunning = false
         tickerJob?.cancel()
         serviceScope.cancel()
         unregisterInternalReceiver()
         unregisterCalendarObserver()
         try {
-            if (wakeLock?.isHeld == true) wakeLock?.release()
-        } catch (_: Exception) {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
+                Log.d(TAG, "Glance WakeLock released")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Error releasing glance WakeLock", e)
         }
         wakeLock = null
         try {
@@ -138,7 +146,8 @@ class NiagaraGlanceService : Service() {
                 fgsType
             )
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "startForeground denied; stopping to avoid background linger", e)
+            stopSelf()
         }
     }
 
@@ -165,7 +174,9 @@ class NiagaraGlanceService : Service() {
     private fun acquireBriefWakeLock(timeoutMs: Long) {
         try {
             wakeLock?.acquire(timeoutMs)
-        } catch (_: Exception) {
+            Log.d(TAG, "Glance WakeLock acquired for ${timeoutMs}ms")
+        } catch (e: Exception) {
+            Log.w(TAG, "Could not acquire glance WakeLock", e)
         }
     }
 
@@ -269,7 +280,7 @@ class NiagaraGlanceService : Service() {
             }
             internalReceiver = receiver
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "Failed to register internal receiver", e)
         }
     }
 
@@ -277,7 +288,8 @@ class NiagaraGlanceService : Service() {
         val receiver = internalReceiver ?: return
         try {
             unregisterReceiver(receiver)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to unregister internal receiver", e)
         } finally {
             internalReceiver = null
         }
@@ -332,7 +344,7 @@ class NiagaraGlanceService : Service() {
             }
             calendarObserver = observer
         } catch (e: Exception) {
-            e.printStackTrace()
+            Log.w(TAG, "Failed to register calendar observer", e)
         }
     }
 
@@ -340,19 +352,22 @@ class NiagaraGlanceService : Service() {
         val observer = calendarObserver ?: return
         try {
             contentResolver.unregisterContentObserver(observer)
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to unregister calendar observer", e)
         } finally {
             calendarObserver = null
         }
         try {
             calendarTrailingRefresh?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
-        } catch (_: Exception) {
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to remove calendar trailing refresh", e)
         } finally {
             calendarTrailingRefresh = null
         }
     }
 
     companion object {
+        private const val TAG = "NiagaraGlanceSvc"
         private const val CHANNEL_ID = "niagara_glance_live_sync"
         private const val NOTIFICATION_ID = 8801
 
@@ -375,6 +390,7 @@ class NiagaraGlanceService : Service() {
             } catch (e: Exception) {
                 // ForegroundServiceStartNotAllowedException on Android 14 when invoked from
                 // background; fallback exact alarms and foreground activity launch handle it.
+                Log.w(TAG, "Could not start glance service from background", e)
             }
         }
 
@@ -383,7 +399,8 @@ class NiagaraGlanceService : Service() {
             val intent = Intent(app, NiagaraGlanceService::class.java)
             try {
                 app.stopService(intent)
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not stop glance service", e)
             }
         }
 

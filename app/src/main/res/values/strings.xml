@@ -20,6 +20,7 @@
     <string name="permission_write_settings_toast">Please grant permission to modify system settings to change screen timeout.</string>
     <string name="screen_timeout_set_toast">Screen timeout set to %s</string>
     <string name="screen_timeout_failed_toast">Failed to update screen timeout. Check permissions.</string>
+    <string name="screen_timeout_power_save_toast">Battery Saver is active. Disable it to extend screen timeout.</string>
     <string name="screen_timeout_card_title">Screen Timeout Quick Tile</string>
     <string name="screen_timeout_card_desc">Required to toggle 30-minute screen timeout directly from your Quick Settings panel.</string>
     <string name="permission_write_settings_title">Modify System Settings</string>

@@ -145,10 +145,15 @@
         </receiver>
 
         <!-- Implicit boot broadcasts require an exported receiver. Never starts the
-             foreground service here (background-start restriction on Android 12+). -->
+             foreground service here (background-start restriction on Android 12+).
+             LOCKED_BOOT_COMPLETED requires directBootAware=true or it never fires;
+             LOCKED_BOOT path only logs and defers until unlock (credential-encrypted
+             prefs/Settings unavailable during locked boot). Unlocked BOOT path uses
+             SharedPrefs + AlarmManager only, no network, via ensureActiveSession. -->
         <receiver
             android:name=".timeout.ScreenTimeoutBootReceiver"
-            android:exported="true">
+            android:exported="true"
+            android:directBootAware="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />

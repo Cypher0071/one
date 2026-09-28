@@ -80,4 +80,301 @@ class ScreenTimeoutLogicTest {
             assertTrue("Timeout $timeout ms SHOULD be considered extended", ScreenTimeoutHelper.isExtendedTimeout(timeout))
         }
     }
+
+    @Test
+    fun isTimeoutVerified_validatesStrictly() {
+        // 30m requested
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 1_800_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 1_805_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 600_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 30_000))
+
+        // 10m requested
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(600_000, 600_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(600_000, 595_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(600_000, 605_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(600_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(600_000, 1_800_000))
+
+        // Standard timeouts requested (15s, 30s, 60s)
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(15_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(15_000, 30_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(30_000, 30_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(30_000, 15_000))
+    }
+
+    @Test
+    fun resolveAppliedTimeout_handlesOemBehaviorsCorrectly() {
+        // 1. 30m succeeds directly
+        assertEquals(
+            1_800_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = true,
+                readBack30m = 1_800_000,
+                success10m = false,
+                readBack10m = 15_000
+            )
+        )
+
+        // 2. 30m rounded by OEM (e.g. 1,805,000)
+        assertEquals(
+            1_805_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = true,
+                readBack30m = 1_805_000,
+                success10m = false,
+                readBack10m = 15_000
+            )
+        )
+
+        // 3. STRICT (fixed): both success flags false => null, even when readBack is 10m.
+        // Old logic returned 600_000 here (treated clamped readBack as applied), but that
+        // caused false-positives when the system already held the user's genuine 10m
+        // default while both writes actually failed. Requiring success flag + verified
+        // readBack avoids claiming a pre-existing value as an applied session value.
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 600_000,
+                success10m = false,
+                readBack10m = 15_000
+            )
+        )
+
+        // 4. OEM rejected 30m (readBack 15s), but accepted 10m fallback
+        assertEquals(
+            600_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 15_000,
+                success10m = true,
+                readBack10m = 600_000
+            )
+        )
+
+        // 5. Defect 1 core regression: OEM rejected 30m AND 10m (system stayed at 15s)
+        // Must return null, NEVER 1_800_000 (false positive) and NEVER 15_000!
+        val failedResult = ScreenTimeoutHelper.resolveAppliedTimeout(
+            success30m = false,
+            readBack30m = 15_000,
+            success10m = false,
+            readBack10m = 15_000
+        )
+        assertEquals(null, failedResult)
+
+        // 6. Battery Saver scenario: putSuccess is false (or readback stays 15s)
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 15_000,
+                success10m = false,
+                readBack10m = 30_000
+            )
+        )
+
+        // 7. Commit 33061b4 defect prevention: even if success booleans are mistakenly true,
+        // non-extended readBack values (15s) MUST strictly return null (no false positive UI)!
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = true,
+                readBack30m = 15_000,
+                success10m = true,
+                readBack10m = 15_000
+            )
+        )
+    }
+
+    @Test
+    fun calculateRemainingTime_monotonicAndRebootLogic() {
+        // Within active monotonic duration
+        val remaining = ScreenTimeoutHelper.calculateRemainingTime(
+            nowElapsed = 100_000L,
+            activatedAtElapsed = 40_000L
+        )
+        assertEquals(1_800_000L - 60_000L, remaining)
+
+        // Exactly at start
+        assertEquals(
+            1_800_000L,
+            ScreenTimeoutHelper.calculateRemainingTime(nowElapsed = 50_000L, activatedAtElapsed = 50_000L)
+        )
+
+        // Monotonic expired (> 30m elapsed)
+        assertEquals(
+            0L,
+            ScreenTimeoutHelper.calculateRemainingTime(nowElapsed = 2_000_000L, activatedAtElapsed = 100_000L)
+        )
+
+        // Uninitialized (activatedAt <= 0)
+        assertEquals(
+            0L,
+            ScreenTimeoutHelper.calculateRemainingTime(nowElapsed = 100_000L, activatedAtElapsed = 0L)
+        )
+
+        // Device reboot: monotonic elapsed is negative (elapsedRealtime reset to near 0)
+        // Wall clock shows 5 minutes elapsed (300_000 ms)
+        val afterRebootRemaining = ScreenTimeoutHelper.calculateRemainingTime(
+            nowElapsed = 5_000L,
+            activatedAtElapsed = 500_000L,
+            nowWall = 1_300_000L,
+            activatedAtWall = 1_000_000L
+        )
+        assertEquals(1_800_000L - 300_000L, afterRebootRemaining)
+
+        // Device reboot: wall clock shows > 30m elapsed
+        val rebootExpiredRemaining = ScreenTimeoutHelper.calculateRemainingTime(
+            nowElapsed = 5_000L,
+            activatedAtElapsed = 500_000L,
+            nowWall = 3_000_000L,
+            activatedAtWall = 1_000_000L
+        )
+        assertEquals(0L, rebootExpiredRemaining)
+    }
+
+    @Test
+    fun getReassertDebounceMs_exponentialBackoffWithCap() {
+        assertEquals(3_000L, ScreenTimeoutHelper.getReassertDebounceMs(0))
+        assertEquals(6_000L, ScreenTimeoutHelper.getReassertDebounceMs(1))
+        assertEquals(12_000L, ScreenTimeoutHelper.getReassertDebounceMs(2))
+        assertEquals(24_000L, ScreenTimeoutHelper.getReassertDebounceMs(3))
+        assertEquals(48_000L, ScreenTimeoutHelper.getReassertDebounceMs(4))
+        assertEquals(48_000L, ScreenTimeoutHelper.getReassertDebounceMs(5))
+        assertEquals(48_000L, ScreenTimeoutHelper.getReassertDebounceMs(100))
+    }
+
+    @Test
+    fun resolveAppliedTimeout_requiresSuccessFlag() {
+        // (true,30m,true,30m)->30m: direct success on both attempts still resolves 30m.
+        assertEquals(
+            1_800_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = true,
+                readBack30m = 1_800_000,
+                success10m = true,
+                readBack10m = 1_800_000
+            )
+        )
+
+        // (false,15s,false,15s)->null: both writes failed, system stayed at 15s.
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 15_000,
+                success10m = false,
+                readBack10m = 15_000
+            )
+        )
+
+        // Even if flags are mistakenly true, non-extended readBack (15s) must still be null.
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = true,
+                readBack30m = 15_000,
+                success10m = true,
+                readBack10m = 15_000
+            )
+        )
+
+        // (false,15s,true,10m)->10m: 30m rejected, 10m fallback verified via success flag.
+        assertEquals(
+            600_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 15_000,
+                success10m = true,
+                readBack10m = 600_000
+            )
+        )
+
+        // (false,10m-preexisting,false,10m)->null: both writes failed but the system
+        // happened to already hold 10m (user's genuine default). Must be null to avoid
+        // false-positive claiming a pre-existing value as an applied session value.
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 600_000,
+                success10m = false,
+                readBack10m = 600_000
+            )
+        )
+
+        // (true,30m with OEM tolerance 1795s)->accepted: 1_795_000 is within 1790k..1810k.
+        assertEquals(
+            1_795_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = true,
+                readBack30m = 1_795_000,
+                success10m = false,
+                readBack10m = 15_000
+            )
+        )
+    }
+
+    @Test
+    fun calculateRemainingTime_migrationV35WallValueExpiresCleanly() {
+        // v35 prefs stored wall-clock millis in KEY_ACTIVATED_AT (no KEY_ACTIVATED_AT_WALL
+        // / no elapsed semantics). After upgrade, activatedAtElapsed is huge (wall) while
+        // nowElapsed is small monotonic elapsedRealtime. Must clean-expire to 0, no crash.
+        assertEquals(
+            0L,
+            ScreenTimeoutHelper.calculateRemainingTime(
+                nowElapsed = 500_000L,
+                activatedAtElapsed = 1_757_000_000_000L
+            )
+        )
+
+        // Same with explicit missing wall key (v35 lacking KEY_ACTIVATED_AT_WALL).
+        assertEquals(
+            0L,
+            ScreenTimeoutHelper.calculateRemainingTime(
+                nowElapsed = 600_000L,
+                activatedAtElapsed = 1_757_000_000_000L,
+                nowWall = 1_757_001_000_000L,
+                activatedAtWall = 0L
+            )
+        )
+
+        // Reboot wall fallback still works when both wall timestamps are present.
+        assertEquals(
+            1_800_000L - 300_000L,
+            ScreenTimeoutHelper.calculateRemainingTime(
+                nowElapsed = 5_000L,
+                activatedAtElapsed = 500_000L,
+                nowWall = 1_000_300_000L,
+                activatedAtWall = 1_000_000_000L
+            )
+        )
+    }
+
+    @Test
+    fun getReassertDebounceMs_capsAt48s() {
+        assertEquals(3_000L, ScreenTimeoutHelper.getReassertDebounceMs(0))
+        assertEquals(6_000L, ScreenTimeoutHelper.getReassertDebounceMs(1))
+        assertEquals(48_000L, ScreenTimeoutHelper.getReassertDebounceMs(4))
+        assertEquals(48_000L, ScreenTimeoutHelper.getReassertDebounceMs(10))
+    }
+
+    @Test
+    fun isTimeoutVerified_toleranceExactAndMismatch() {
+        // 30m tolerance (OEM rounding near 1790k..1810k).
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 1_795_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 1_805_000))
+        // 10m tolerance (590k..610k).
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(600_000, 595_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(600_000, 605_000))
+        // Exact matches.
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(15_000, 15_000))
+        assertTrue(ScreenTimeoutHelper.isTimeoutVerified(30_000, 30_000))
+        // Mismatches.
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(1_800_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(600_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isTimeoutVerified(15_000, 30_000))
+    }
 }
