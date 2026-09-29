@@ -35,17 +35,9 @@ object ScreenTimeoutHelper {
     const val REASSERT_DEBOUNCE_MS = 3_000L
     const val MAX_REASSERT_ATTEMPTS = 3
 
-    /**
-     * Bounded read-back retries inside [setTimeout] when the first immediate verification
-     * fails. Realme/ColorOS can apply Settings writes asynchronously, so one stale read must
-     * not declare failure. Happy path (first read verifies) performs zero extra reads.
-     * Worst-case added latency is ATTEMPTS * DELAY (failure path only — never on success).
-     */
-    const val VERIFY_REREAD_ATTEMPTS = 3
-    const val VERIFY_REREAD_DELAY_MS = 100L
-
     const val TIMEOUT_15S = 15_000
     const val TIMEOUT_30S = 30_000
+    const val TIMEOUT_5M = 300_000
     const val TIMEOUT_10M = 600_000
     const val TIMEOUT_30M = 1_800_000
 
@@ -69,6 +61,13 @@ object ScreenTimeoutHelper {
      * downgrading a genuine user 30m default to 30s.
      */
     const val KEY_SETTING_CHANGED = "tile_changed_setting"
+
+    /**
+     * True when this session could not change Settings.System (OEM rejected / no
+     * WRITE_SETTINGS). Keep-awake still runs via [ScreenStayAwakeService]. Skip
+     * Settings re-assert; never kill the session for a Settings write failure.
+     */
+    const val KEY_WAKELOCK_ONLY = "tile_wakelock_only"
 
     /**
      * Single-preset list kept for tests ([getNextTimeout]/[getNextToggleTimeout]) and
@@ -136,21 +135,37 @@ object ScreenTimeoutHelper {
     }
 
     /**
-     * Resolves which extended timeout was actually applied based on 30m and 10m attempts.
+     * True when [actual] is a Realme/ColorOS clamp of [requested] (30m→10m/5m, 10m→5m).
+     * These are successful writes, not permission failures.
+     */
+    fun isOemClampOf(requested: Int, actual: Int): Boolean {
+        return when {
+            is30mActive(requested) -> is10mActive(actual) || is5mActive(actual)
+            requested == TIMEOUT_10M || (requested in 590_000..610_000) -> is5mActive(actual)
+            else -> false
+        }
+    }
+
+    /**
+     * True when a Settings write should be treated as accepted: exact/rounded match
+     * or a known OEM clamp of the requested value.
+     */
+    fun isWriteAccepted(requested: Int, actual: Int): Boolean {
+        return isTimeoutVerified(requested, actual) || isOemClampOf(requested, actual)
+    }
+
+    /**
+     * Resolves which timeout Settings.System actually holds after the 30m/10m writes.
      *
-     * Only accepts a read-back value when the corresponding write reported success AND
-     * the read-back verifies via [isTimeoutVerified]/[is30mActive]. This prevents
-     * false positives where the system happened to already hold an extended value
-     * (e.g. user's genuine 10m default) while both writes actually failed.
+     * Accepts:
+     * - verified 30m (incl. OEM rounding) when the 30m write reported success
+     * - OEM clamp of 30m to 10m or 5m, even when the success flag is false
+     *   (ColorOS often returns putInt=true then silently stores 10m)
+     * - verified 10m fallback write
+     * - OEM clamp of 10m to 5m
      *
-     * In particular: if both [success30m] and [success10m] are false, returns null even
-     * when a read-back equals 10m — a failed 30m write must not claim the user's
-     * pre-existing 10m default as an applied session value. Likewise a non-extended
-     * read-back (e.g. 15s) always yields null even when a success flag is
-     * mistakenly true.
-     *
-     * Returns the verified read-back (30m incl. OEM rounding, or clamped 10m) or null
-     * if neither extended timeout could be confirmed as applied.
+     * A non-extended read-back (15s/30s) always yields null. The caller then
+     * still starts a 30m WakeLock session — Settings is best-effort.
      */
     fun resolveAppliedTimeout(
         success30m: Boolean,
@@ -161,7 +176,13 @@ object ScreenTimeoutHelper {
         if (success30m && isTimeoutVerified(TIMEOUT_30M, readBack30m)) {
             return readBack30m
         }
+        if (isOemClampOf(TIMEOUT_30M, readBack30m)) {
+            return readBack30m
+        }
         if (success10m && isTimeoutVerified(TIMEOUT_10M, readBack10m)) {
+            return readBack10m
+        }
+        if (isOemClampOf(TIMEOUT_10M, readBack10m)) {
             return readBack10m
         }
         return null
@@ -277,13 +298,11 @@ object ScreenTimeoutHelper {
 
     /**
      * Set the system screen off timeout in milliseconds.
-     * Returns true if successfully written and verified against system settings, false otherwise.
+     * Returns true if the write is accepted (exact/rounded match or OEM clamp).
      *
-     * A failing first verification is followed by bounded re-reads before concluding failure:
-     * Realme/ColorOS can apply the write asynchronously, and a single stale read-back once
-     * caused a false "Failed..." toast from the QS tile while the value had actually applied
-     * (the in-app retry then trivially succeeded). The happy path is untouched — zero extra
-     * reads and zero added latency when the first read verifies.
+     * Does not sleep the caller thread: QS tile clicks run on the main thread, and
+     * a 300ms stall was racing SystemUI. One extra immediate re-read covers a stale
+     * first snapshot; [activate] still starts the WakeLock session if this returns false.
      */
     fun setTimeout(context: Context, timeoutMs: Int): Boolean {
         if (!hasWriteSettingsPermission(context)) {
@@ -301,40 +320,31 @@ object ScreenTimeoutHelper {
             false
         }
         if (!putSuccess) {
+            // ColorOS sometimes reports false then still stores a clamped value.
+            val anyway = getCurrentTimeout(context)
+            if (isWriteAccepted(timeoutMs, anyway)) {
+                Log.i(TAG, "setTimeout: putInt=false but read-back $anyway accepted for $timeoutMs")
+                return true
+            }
             return false
         }
 
         var readBack = getCurrentTimeout(context)
-        var verified = isTimeoutVerified(requested = timeoutMs, actual = readBack)
-        var rereads = 0
-        while (!verified && rereads < VERIFY_REREAD_ATTEMPTS) {
-            try {
-                Thread.sleep(VERIFY_REREAD_DELAY_MS)
-            } catch (_: InterruptedException) {
-                Thread.currentThread().interrupt()
-                break
-            }
+        var accepted = isWriteAccepted(requested = timeoutMs, actual = readBack)
+        if (!accepted) {
             readBack = getCurrentTimeout(context)
-            verified = isTimeoutVerified(requested = timeoutMs, actual = readBack)
-            rereads++
+            accepted = isWriteAccepted(requested = timeoutMs, actual = readBack)
         }
-        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, verified=$verified (rereads=$rereads)")
-
-        return verified
+        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, accepted=$accepted")
+        return accepted
     }
 
     /**
      * Whether an unverified write should be re-verified once because the latest read-back
-     * already holds the requested value (async-provider stale-read race, not a rejection).
-     *
-     * The re-verify itself performs a real put + verify, so a flipped flag always reflects a
-     * genuinely confirmed write — never blind trust of the read-back. Restore bookkeeping
-     * stays coherent either way: it was already decided from the pre-write read, so a
-     * pre-existing extended default keeps KEY_SETTING_CHANGED=false (deactivate leaves it
-     * untouched) while a landed write keeps the saved original (deactivate restores it).
+     * already holds the requested value or a known OEM clamp of it.
      */
     fun shouldReverifyWrite(success: Boolean, readBack: Int, requested: Int): Boolean {
-        return !success && isTimeoutVerified(requested, readBack)
+        return !success && isWriteAccepted(requested, readBack)
     }
 
     /**
@@ -419,11 +429,21 @@ object ScreenTimeoutHelper {
         return timeoutMs == TIMEOUT_30M || (timeoutMs in 1_790_000..1_810_000)
     }
 
+    fun is10mActive(timeoutMs: Int): Boolean {
+        return timeoutMs == TIMEOUT_10M || (timeoutMs in 590_000..610_000)
+    }
+
+    fun is5mActive(timeoutMs: Int): Boolean {
+        return timeoutMs == TIMEOUT_5M || (timeoutMs in 290_000..310_000)
+    }
+
     /**
-     * Checks if the timeout is extended (either 30m or 10m clamped fallback).
+     * Checks if the timeout is an extended session value (30m or OEM-clamped 10m).
+     * 5m is a normal Realme user default, not a session value, so it is excluded
+     * here: activate() must still save and restore a genuine 5m default.
      */
     fun isExtendedTimeout(ms: Int): Boolean {
-        return is30mActive(ms) || (ms in 590_000..610_000)
+        return is30mActive(ms) || is10mActive(ms)
     }
 
     /**
@@ -497,25 +517,20 @@ object ScreenTimeoutHelper {
     }
 
     /**
-     * Activates 30-minute stay awake mode:
-     * 1. Confirms WRITE_SETTINGS permission and Battery Saver is inactive.
-     * 2. Captures current timeout as original timeout (if not already extended).
-     * 3. Attempts system setting write with clamping & fallback BEFORE committing active state.
-     * 4. If neither 30m nor 10m applies, aborts cleanly and returns null (preventing false positive UI).
-     * 5. Sets persistent active flag, monotonic timestamp, and wall timestamp.
-     * 6. Schedules AlarmManager auto-expiration for the actually-applied duration
-     *    ([appliedTimeout], 30m or clamped 10m) on ELAPSED_REALTIME_WAKEUP.
-     * 7. Starts [ScreenStayAwakeService] (foreground service owning the WakeLock) when
-     *    [manageService] is true (user-visible entry points only; never from boot/receivers).
+     * Activates 30-minute stay awake mode.
      *
-     * @return the actually-applied timeout (30m, or clamped 10m on restrictive OEMs), or null on failure.
+     * Settings.System is best-effort. The physical keep-awake guarantee is always
+     * [ScreenStayAwakeService] (SCREEN_DIM_WAKE_LOCK) plus a 30m auto-expire alarm.
+     * A rejected or clamped Settings write no longer aborts the session: that was the
+     * QS tile "Failed to update screen timeout. Check permissions." false negative
+     * when ColorOS stored 10m instead of 30m, or ignored the write entirely.
+     *
+     * The only hard failure is Battery Saver, which fights both Settings and WakeLocks.
+     *
+     * @return the session timeout (always [TIMEOUT_30M] for remaining-time), or null
+     * only when Battery Saver is on.
      */
     fun activate(context: Context, manageService: Boolean = true): Int? {
-        if (!hasWriteSettingsPermission(context)) {
-            Log.w(TAG, "Cannot activate: WRITE_SETTINGS permission not granted")
-            return null
-        }
-
         if (isPowerSaveMode(context)) {
             Log.w(TAG, "Cannot activate: Battery Saver (Power Save Mode) is active")
             return null
@@ -524,91 +539,85 @@ object ScreenTimeoutHelper {
         // Already active (e.g. double-tap): just ensure everything is intact.
         if (isTileActive(context)) {
             ensureActiveSession(context, allowServiceStart = manageService)
-            return getActualAppliedTimeout(context)
+            return TIMEOUT_30M
         }
 
         val currentTimeout = getCurrentTimeout(context)
         if (currentTimeout > 0 && !isExtendedTimeout(currentTimeout)) {
             saveOriginalTimeout(context, currentTimeout)
         } else {
-            // System already extended: nothing to restore later.
-            // apply() to avoid main-thread jank; no immediate synchronous read required.
             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean(KEY_SETTING_CHANGED, false)
                 .apply()
         }
 
-        // Attempt system setting write with clamping & fallback BEFORE committing active state!
-        // Async-provider tolerance: setTimeout already re-reads on a stale first read-back; if
-        // the fresh read still shows the target despite an unverified flag, re-verify once with
-        // a real put + verify (now stable) instead of failing with a misleading toast.
-        var success30m = setTimeout(context, TIMEOUT_30M)
-        var readBack30m = getCurrentTimeout(context)
-        if (shouldReverifyWrite(success30m, readBack30m, TIMEOUT_30M)) {
-            Log.i(TAG, "30m read-back already at target ($readBack30m ms) despite unverified write; re-verifying once")
+        var success30m = false
+        var readBack30m = currentTimeout
+        var success10m = false
+        var readBack10m = currentTimeout
+
+        if (hasWriteSettingsPermission(context)) {
             success30m = setTimeout(context, TIMEOUT_30M)
             readBack30m = getCurrentTimeout(context)
-        }
+            if (shouldReverifyWrite(success30m, readBack30m, TIMEOUT_30M)) {
+                Log.i(TAG, "30m read-back already accepted ($readBack30m ms); re-verifying once")
+                success30m = setTimeout(context, TIMEOUT_30M)
+                readBack30m = getCurrentTimeout(context)
+            }
 
-        var success10m = false
-        var readBack10m = readBack30m
-
-        if (shouldAttempt10mFallback(success30m, readBack30m)) {
-            Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack30m); attempting 10m fallback ($TIMEOUT_10M)")
-            success10m = setTimeout(context, TIMEOUT_10M)
-            readBack10m = getCurrentTimeout(context)
-            // Safe: pre-existing 10m defaults read back as 10m above and skip this fallback
-            // entirely, so a verifying read-back in here proves OUR 10m write landed.
-            if (shouldReverifyWrite(success10m, readBack10m, TIMEOUT_10M)) {
-                Log.i(TAG, "10m read-back already at target ($readBack10m ms) despite unverified write; re-verifying once")
+            readBack10m = readBack30m
+            if (shouldAttempt10mFallback(success30m, readBack30m)) {
+                Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack30m); attempting 10m fallback ($TIMEOUT_10M)")
                 success10m = setTimeout(context, TIMEOUT_10M)
                 readBack10m = getCurrentTimeout(context)
+                if (shouldReverifyWrite(success10m, readBack10m, TIMEOUT_10M)) {
+                    Log.i(TAG, "10m read-back already accepted ($readBack10m ms); re-verifying once")
+                    success10m = setTimeout(context, TIMEOUT_10M)
+                    readBack10m = getCurrentTimeout(context)
+                }
             }
+        } else {
+            Log.i(TAG, "WRITE_SETTINGS not granted; activating WakeLock-only 30m session")
         }
 
-        val appliedTimeout = resolveAppliedTimeout(
+        val settingsApplied = resolveAppliedTimeout(
             success30m = success30m,
             readBack30m = readBack30m,
             success10m = success10m,
             readBack10m = readBack10m
         )
-
-        if (appliedTimeout == null) {
-            Log.e(TAG, "Activation failed: neither 30m nor 10m took effect in Settings.System (current=$readBack10m ms)")
+        val wakelockOnly = settingsApplied == null
+        if (wakelockOnly) {
+            Log.i(TAG, "Settings.System did not accept an extended timeout (current=$readBack10m ms); continuing with WakeLock-only session")
             clearOriginalTimeout(context)
-            return null
         }
 
+        val reassertTarget = settingsApplied ?: TIMEOUT_30M
         val nowElapsed = SystemClock.elapsedRealtime()
         val nowWall = System.currentTimeMillis()
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        // apply() to avoid main-thread jank; in-memory prefs are immediately consistent
-        // and no same-call synchronous disk read-back requires commit().
         prefs.edit()
             .putBoolean(KEY_TILE_ACTIVE, true)
             .putLong(KEY_ACTIVATED_AT, nowElapsed)
             .putLong(KEY_ACTIVATED_AT_WALL, nowWall)
-            .putInt(KEY_ACTUAL_TIMEOUT, appliedTimeout)
+            .putInt(KEY_ACTUAL_TIMEOUT, reassertTarget)
+            .putBoolean(KEY_WAKELOCK_ONLY, wakelockOnly)
             .apply()
 
         setPersistedFailureCount(context, 0)
         lastReassertAtMs = nowElapsed
 
-        // Schedule auto-expire alarm for the actually-applied duration so the session
-        // length matches the system value (10m clamp must not linger for 30m).
-        // Write-before-commit: Settings.System was already updated above; the service
-        // starts after so the physical WakeLock guarantee follows the verified write.
-        scheduleAutoExpireAlarm(context, appliedTimeout.toLong())
+        // Session length is always 30m. A 10m Settings clamp must not expire the
+        // WakeLock session at 10m.
+        scheduleAutoExpireAlarm(context, TIMEOUT_30M.toLong())
 
-        // Start the foreground keep-awake service after the verified Settings write
-        // (write-before-commit since v36); the physical guarantee follows the setting.
         if (manageService) {
             startStayAwakeService(context)
         }
 
         notifyTileService(context)
-        return appliedTimeout
+        return TIMEOUT_30M
     }
 
     /**
@@ -634,6 +643,7 @@ object ScreenTimeoutHelper {
             .remove(KEY_ACTIVATED_AT)
             .remove(KEY_ACTIVATED_AT_WALL)
             .remove(KEY_ACTUAL_TIMEOUT)
+            .putBoolean(KEY_WAKELOCK_ONLY, false)
             .apply()
 
         setPersistedFailureCount(context, 0)
@@ -702,11 +712,6 @@ object ScreenTimeoutHelper {
      * Returns the new timeout in ms if successful, or null on failure.
      */
     fun toggleTimeout(context: Context, manageService: Boolean = true): Int? {
-        if (!hasWriteSettingsPermission(context)) {
-            Log.w(TAG, "Cannot toggle timeout: WRITE_SETTINGS permission not granted")
-            return null
-        }
-
         return if (isTileActive(context)) {
             deactivate(context)
         } else {
@@ -866,7 +871,14 @@ object ScreenTimeoutHelper {
             ScreenStayAwakeService.refresh(context)
         }
 
-        if (hasWriteSettingsPermission(context)) {
+        val wakelockOnly = try {
+            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .getBoolean(KEY_WAKELOCK_ONLY, false)
+        } catch (_: Exception) {
+            false
+        }
+
+        if (hasWriteSettingsPermission(context) && !wakelockOnly) {
             // Restore backoff state across process death so a restart does not reset
             // the failure count to 0 and cause a reassert storm.
             setPersistedFailureCount(context, getPersistedFailureCount(context))
@@ -880,10 +892,14 @@ object ScreenTimeoutHelper {
                     lastReassertAtMs = now
                     val success = setTimeout(context, applied)
                     val readBack = getCurrentTimeout(context)
-                    if (success || isExtendedTimeout(readBack)) {
+                    if (success || isExtendedTimeout(readBack) || isOemClampOf(applied, readBack)) {
                         setPersistedFailureCount(context, 0)
-                        if (isExtendedTimeout(readBack)) {
-                            val verifiedApplied = if (is30mActive(readBack)) readBack else if (readBack in 590_000..610_000) readBack else applied
+                        if (isExtendedTimeout(readBack) || isOemClampOf(applied, readBack)) {
+                            val verifiedApplied = when {
+                                is30mActive(readBack) -> readBack
+                                is10mActive(readBack) -> readBack
+                                else -> applied
+                            }
                             context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
                                 .edit()
                                 .putInt(KEY_ACTUAL_TIMEOUT, verifiedApplied)
@@ -895,9 +911,12 @@ object ScreenTimeoutHelper {
                         setPersistedFailureCount(context, next)
                         Log.w(TAG, "Re-assertion of $applied ms failed (readBack=$readBack, failures=$reassertFailureCount)")
                         if (reassertFailureCount >= MAX_REASSERT_ATTEMPTS) {
-                            Log.e(TAG, "Max re-assertion attempts reached ($MAX_REASSERT_ATTEMPTS); OEM persistently reverting. Deactivating session.")
-                            deactivate(context)
-                            return
+                            // Stop fighting Settings. WakeLock session stays alive.
+                            Log.w(TAG, "Max Settings re-assertion attempts reached; continuing WakeLock-only")
+                            context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                                .edit()
+                                .putBoolean(KEY_WAKELOCK_ONLY, true)
+                                .apply()
                         }
                     }
                 } else {

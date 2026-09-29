@@ -128,13 +128,11 @@ class ScreenTimeoutLogicTest {
             )
         )
 
-        // 3. STRICT (fixed): both success flags false => null, even when readBack is 10m.
-        // Old logic returned 600_000 here (treated clamped readBack as applied), but that
-        // caused false-positives when the system already held the user's genuine 10m
-        // default while both writes actually failed. Requiring success flag + verified
-        // readBack avoids claiming a pre-existing value as an applied session value.
+        // 3. ColorOS clamp: 30m write not flagged success, but read-back is 10m.
+        // This is a successful OEM clamp, not a permission failure. The old strict-null
+        // path showed "Check permissions" on the QS tile for this exact case.
         assertEquals(
-            null,
+            600_000,
             ScreenTimeoutHelper.resolveAppliedTimeout(
                 success30m = false,
                 readBack30m = 600_000,
@@ -292,11 +290,10 @@ class ScreenTimeoutLogicTest {
             )
         )
 
-        // (false,10m-preexisting,false,10m)->null: both writes failed but the system
-        // happened to already hold 10m (user's genuine default). Must be null to avoid
-        // false-positive claiming a pre-existing value as an applied session value.
+        // (false,10m,false,10m)->10m: OEM clamp / pre-existing 10m is an accepted
+        // Settings state. WakeLock still runs the 30m session; Settings is 10m.
         assertEquals(
-            null,
+            600_000,
             ScreenTimeoutHelper.resolveAppliedTimeout(
                 success30m = false,
                 readBack30m = 600_000,
@@ -389,8 +386,8 @@ class ScreenTimeoutLogicTest {
         assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(true, 1_800_000, 1_800_000))
         // Genuinely rejected 30m (system still at 30s) -> 10m-fallback path, not re-verify.
         assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(false, 30_000, 1_800_000))
-        // Pre-existing 10m default + failed 30m write -> strict null path (locked behavior).
-        assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(false, 600_000, 1_800_000))
+        // 10m read-back after a 30m write is an OEM clamp: re-verify once.
+        assertTrue(ScreenTimeoutHelper.shouldReverifyWrite(false, 600_000, 1_800_000))
         // 10m fallback leg: landed-but-raced 10m re-verifies; truly missing 10m does not.
         assertTrue(ScreenTimeoutHelper.shouldReverifyWrite(false, 600_000, 600_000))
         assertFalse(ScreenTimeoutHelper.shouldReverifyWrite(false, 30_000, 600_000))
@@ -409,5 +406,59 @@ class ScreenTimeoutLogicTest {
         // Genuinely rejected 30m (system at 15s/30s) -> fallback allowed.
         assertTrue(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 30_000))
         assertTrue(ScreenTimeoutHelper.shouldAttempt10mFallback(false, 15_000))
+    }
+
+    @Test
+    fun isOemClampOf_coloros30mTo10mOr5m() {
+        assertTrue(ScreenTimeoutHelper.isOemClampOf(1_800_000, 600_000))
+        assertTrue(ScreenTimeoutHelper.isOemClampOf(1_800_000, 595_000))
+        assertTrue(ScreenTimeoutHelper.isOemClampOf(1_800_000, 300_000))
+        assertTrue(ScreenTimeoutHelper.isOemClampOf(600_000, 300_000))
+        assertFalse(ScreenTimeoutHelper.isOemClampOf(1_800_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isOemClampOf(1_800_000, 30_000))
+        assertFalse(ScreenTimeoutHelper.isOemClampOf(1_800_000, 1_800_000))
+        assertFalse(ScreenTimeoutHelper.isOemClampOf(30_000, 15_000))
+    }
+
+    @Test
+    fun isWriteAccepted_exactOrClamp() {
+        assertTrue(ScreenTimeoutHelper.isWriteAccepted(1_800_000, 1_800_000))
+        assertTrue(ScreenTimeoutHelper.isWriteAccepted(1_800_000, 1_805_000))
+        assertTrue(ScreenTimeoutHelper.isWriteAccepted(1_800_000, 600_000))
+        assertTrue(ScreenTimeoutHelper.isWriteAccepted(1_800_000, 300_000))
+        assertTrue(ScreenTimeoutHelper.isWriteAccepted(600_000, 600_000))
+        assertTrue(ScreenTimeoutHelper.isWriteAccepted(600_000, 300_000))
+        assertFalse(ScreenTimeoutHelper.isWriteAccepted(1_800_000, 15_000))
+        assertFalse(ScreenTimeoutHelper.isWriteAccepted(1_800_000, 30_000))
+        assertFalse(ScreenTimeoutHelper.isWriteAccepted(15_000, 30_000))
+    }
+
+    @Test
+    fun resolveAppliedTimeout_5mClampAfter30m() {
+        assertEquals(
+            300_000,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 300_000,
+                success10m = false,
+                readBack10m = 300_000
+            )
+        )
+    }
+
+    @Test
+    fun tilePermissionFalseNegative_15sStaysNullThenWakeLockFallback() {
+        // Genuine Settings rejection (stays at 15s) still returns null from Settings
+        // resolution. activate() then starts a WakeLock-only 30m session instead of
+        // toasting "Check permissions."
+        assertEquals(
+            null,
+            ScreenTimeoutHelper.resolveAppliedTimeout(
+                success30m = false,
+                readBack30m = 15_000,
+                success10m = false,
+                readBack10m = 15_000
+            )
+        )
     }
 }

@@ -296,44 +296,44 @@ fun OneAppScreen() {
                 remainingMs = remainingMs,
                 hasPermission = hasWriteSettingsPermission,
                 onToggleClick = {
-                    if (!ScreenTimeoutHelper.hasWriteSettingsPermission(context)) {
+                    if (ScreenTimeoutHelper.isTileActive(context)) {
+                        val restored = ScreenTimeoutHelper.deactivate(context)
                         Toast.makeText(
                             context,
-                            context.getString(R.string.screen_timeout_need_permission),
+                            context.getString(
+                                R.string.screen_timeout_set_toast,
+                                ScreenTimeoutHelper.formatTimeoutVerbose(restored)
+                            ),
                             Toast.LENGTH_SHORT
                         ).show()
-                        ScreenTimeoutHelper.openWriteSettings(context)
                     } else {
-                        if (ScreenTimeoutHelper.isTileActive(context)) {
-                            val restored = ScreenTimeoutHelper.deactivate(context)
+                        if (ScreenTimeoutHelper.isPowerSaveMode(context)) {
                             Toast.makeText(
                                 context,
-                                context.getString(
-                                    R.string.screen_timeout_set_toast,
-                                    ScreenTimeoutHelper.formatTimeoutVerbose(restored)
-                                ),
-                                Toast.LENGTH_SHORT
+                                context.getString(R.string.screen_timeout_power_save_toast),
+                                Toast.LENGTH_LONG
                             ).show()
                         } else {
-                            if (ScreenTimeoutHelper.isPowerSaveMode(context)) {
+                            val applied = ScreenTimeoutHelper.activate(context, manageService = true)
+                            if (applied == null) {
                                 Toast.makeText(
                                     context,
-                                    context.getString(R.string.screen_timeout_power_save_toast),
-                                    Toast.LENGTH_LONG
+                                    context.getString(R.string.screen_timeout_failed_toast),
+                                    Toast.LENGTH_SHORT
                                 ).show()
                             } else {
-                                val applied = ScreenTimeoutHelper.activate(context, manageService = true)
-                                if (applied == null) {
-                                    Toast.makeText(
-                                        context,
-                                        context.getString(R.string.screen_timeout_failed_toast),
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
+                                Toast.makeText(
+                                    context,
+                                    context.getString(
+                                        R.string.screen_timeout_set_toast,
+                                        ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.TIMEOUT_30M)
+                                    ),
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         }
-                        refreshTimeoutState()
                     }
+                    refreshTimeoutState()
                 },
                 onAddTileClick = {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -390,7 +390,7 @@ fun OneAppScreen() {
             // Screen Timeout Quick Settings Tile Permission Card
             PermissionCard(
                 title = "Screen Timeout Quick Tile",
-                description = "Required to toggle 30-minute screen timeout directly from your Quick Settings panel.",
+                description = "Optional. Lets Auto screen off match the 30-minute keep-awake session. The tile works without it.",
                 isGranted = hasWriteSettingsPermission,
                 onGrantClick = {
                     val opened = ScreenTimeoutHelper.openWriteSettings(context)
