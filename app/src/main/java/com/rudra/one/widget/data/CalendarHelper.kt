@@ -146,6 +146,9 @@ object CalendarHelper {
                 null
             }
         }.sortedBy { it.startMs }
+            // Holiday calendars (and multi-account copies) repeat the same
+            // instance under identical title+start; +N is unique events.
+            .distinctBy { normalizeEventTitle(it.title) to it.startMs }
 
         if (resolved.isEmpty()) return null
 
@@ -219,6 +222,13 @@ object CalendarHelper {
         val cal = Calendar.getInstance(timeZone).apply { timeInMillis = timeMs }
         return "${cal.get(Calendar.YEAR)}-${cal.get(Calendar.DAY_OF_YEAR)}"
     }
+
+    /** Trim / collapse whitespace / lowercase so copied holiday rows collapse. */
+    fun normalizeEventTitle(title: String): String {
+        return title.trim().replace(WHITESPACE, " ").lowercase(Locale.ROOT)
+    }
+
+    private val WHITESPACE = Regex("\\s+")
 
     fun formatRelativeTime(
         startMs: Long,

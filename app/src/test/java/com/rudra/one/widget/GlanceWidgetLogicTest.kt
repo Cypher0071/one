@@ -340,6 +340,82 @@ class GlanceWidgetLogicTest {
     }
 
     @Test
+    fun testDuplicateHolidayInstancesDoNotInflateCount() {
+        // Oct 2 Gandhi Jayanti copied across holiday calendars: four identical
+        // all-day rows must show as one event with no +N.
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val nowCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.OCTOBER, 1, 13, 36, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = nowCal.timeInMillis
+        val utcBegin = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+            set(2026, java.util.Calendar.OCTOBER, 2, 0, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val utcEnd = utcBegin + (24 * 3600 * 1000L)
+
+        val copies = (1..4).map {
+            com.rudra.one.widget.data.RawCalendarEvent(
+                title = "Mahatma Gandhi Jayanti",
+                begin = utcBegin,
+                end = utcEnd,
+                isAllDay = true
+            )
+        }
+        val padded = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "  Mahatma   Gandhi Jayanti ",
+            begin = utcBegin,
+            end = utcEnd,
+            isAllDay = true
+        )
+
+        val result = com.rudra.one.widget.data.CalendarHelper.filterEligibleEvents(
+            copies + padded,
+            nowMs,
+            timeZone
+        )
+        org.junit.Assert.assertNotNull(result)
+        assertEquals("Mahatma Gandhi Jayanti", result!!.title)
+        assertEquals(0, result.additionalCount)
+        val rel = com.rudra.one.widget.data.CalendarHelper.formatRelativeTime(
+            result.startMs, result.endMs, isAllDay = true, nowMs = nowMs,
+            is24Hour = false, timeZone = timeZone
+        )
+        assertEquals("tomorrow", rel)
+    }
+
+    @Test
+    fun testSameTitleDifferentStartTimesStillCounts() {
+        val timeZone = java.util.TimeZone.getTimeZone("Asia/Kolkata")
+        val nowCal = java.util.Calendar.getInstance(timeZone).apply {
+            set(2026, java.util.Calendar.SEPTEMBER, 7, 10, 0, 0)
+            set(java.util.Calendar.MILLISECOND, 0)
+        }
+        val nowMs = nowCal.timeInMillis
+        val morning = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Standup",
+            begin = nowMs + (2 * 3600 * 1000L),
+            end = nowMs + (3 * 3600 * 1000L),
+            isAllDay = false
+        )
+        val afternoon = com.rudra.one.widget.data.RawCalendarEvent(
+            title = "Standup",
+            begin = nowMs + (6 * 3600 * 1000L),
+            end = nowMs + (7 * 3600 * 1000L),
+            isAllDay = false
+        )
+        val result = com.rudra.one.widget.data.CalendarHelper.filterEligibleEvents(
+            listOf(morning, afternoon),
+            nowMs,
+            timeZone
+        )
+        org.junit.Assert.assertNotNull(result)
+        assertEquals("Standup", result!!.title)
+        assertEquals(1, result.additionalCount)
+    }
+
+    @Test
     fun testGlanceCacheRefreshDecisionLogic() {
         val nowMs = 1757250000000L
 
@@ -600,6 +676,29 @@ class GlanceWidgetLogicTest {
 
         // Neither set
         assertEquals(0, GlanceRenderer.resolveEffectiveWidth(0, 0))
+    }
+
+    @Test
+    fun testPickLargestPortraitWidthIgnoresXmlMinAndLandscape() {
+        // XML minWidth (180) + real 4-wide cell: use the real cell, not the min.
+        assertEquals(360, GlanceRenderer.pickLargestPortraitWidthDp(listOf(180f, 360f)))
+        // Landscape dump (~800dp) must not win over portrait.
+        assertEquals(320, GlanceRenderer.pickLargestPortraitWidthDp(listOf(320f, 800f)))
+        // Empty / nonsense
+        assertEquals(0, GlanceRenderer.pickLargestPortraitWidthDp(emptyList()))
+        assertEquals(0, GlanceRenderer.pickLargestPortraitWidthDp(listOf(0f, 900f)))
+    }
+
+    @Test
+    fun testResolveAgendaWidgetWidthUsesScreenWhenHostUnderReports() {
+        // Niagara often reports 0 or a ~290dp worst-case; the glance cell is
+        // the portrait screen. Use the larger so the title fills the right side.
+        assertEquals(360f, GlanceRenderer.resolveAgendaWidgetWidthDp(0, 360f), 0.01f)
+        assertEquals(360f, GlanceRenderer.resolveAgendaWidgetWidthDp(290, 360f), 0.01f)
+        assertEquals(360f, GlanceRenderer.resolveAgendaWidgetWidthDp(0, 0f), 0.01f)
+        // Host-reported larger than screen (e.g. a wide cell) is kept, capped.
+        assertEquals(400f, GlanceRenderer.resolveAgendaWidgetWidthDp(400, 360f), 0.01f)
+        assertEquals(600f, GlanceRenderer.resolveAgendaWidgetWidthDp(800, 360f), 0.01f)
     }
 
     @Test

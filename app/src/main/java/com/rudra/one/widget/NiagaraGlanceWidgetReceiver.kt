@@ -192,15 +192,24 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
         fun getEffectiveWidgetWidthDp(options: Bundle?): Int {
             if (options == null) return 0
-            val w = portraitCellSize(options)?.width?.toInt() ?: 0
+            val w = GlanceRenderer.pickLargestPortraitWidthDp(hostSizeWidths(options))
             if (w > 0) return w
             val minW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0)
             val maxW = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_WIDTH, 0)
             return GlanceRenderer.resolveEffectiveWidth(minW, maxW)
         }
 
-        /** Narrowest reported size = portrait cell (shared by height + width paths). */
+        /** Narrowest reported size = portrait cell (height path). */
         private fun portraitCellSize(options: Bundle?): android.util.SizeF? {
+            val sizes = hostSizes(options) ?: return null
+            return sizes.minByOrNull { it.width } ?: sizes.firstOrNull()
+        }
+
+        private fun hostSizeWidths(options: Bundle?): List<Float> {
+            return hostSizes(options)?.map { it.width } ?: emptyList()
+        }
+
+        private fun hostSizes(options: Bundle?): List<android.util.SizeF>? {
             val opts = options ?: return null
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
             return try {
@@ -210,7 +219,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     @Suppress("DEPRECATION")
                     opts.getParcelableArrayList<android.util.SizeF>(AppWidgetManager.OPTION_APPWIDGET_SIZES)
                 }
-                if (sizes.isNullOrEmpty()) null else sizes.minByOrNull { it.width } ?: sizes.first()
+                if (sizes.isNullOrEmpty()) null else sizes
             } catch (_: Exception) {
                 null
             }

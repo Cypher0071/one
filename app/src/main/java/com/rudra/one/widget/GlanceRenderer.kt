@@ -82,8 +82,11 @@ internal object GlanceRenderer {
     private const val WIDGET_PADDING_END_DP = 20f
     /** Safety air so agenda ink never kisses the cell edge. */
     private const val AGENDA_WIDTH_SAFETY_DP = 2f
-    /** Assumed 4-wide cell width when the host reports no size at all (worst-case real cell). */
-    private const val FALLBACK_WIDGET_WIDTH_DP = 290f
+    /** Assumed 4-wide phone cell when the host and screen both report nothing. */
+    const val FALLBACK_WIDGET_WIDTH_DP = 360f
+    /** Portrait-range band for host SizeF widths: above minResize, below phone landscape. */
+    const val PORTRAIT_WIDTH_MIN_DP = 140f
+    const val PORTRAIT_WIDTH_MAX_DP = 480f
     private const val TEXT_COLOR = 0xFFFFFFFF.toInt()
 
     @Volatile private var clockFace: Typeface? = null
@@ -158,6 +161,34 @@ internal object GlanceRenderer {
             maxW > 0 -> maxW
             minW > 0 -> minW
             else -> 0
+        }
+    }
+
+    /**
+     * Largest host-reported width that still looks like a portrait cell.
+     * Niagara sometimes includes the XML minWidth (180dp) alongside the real
+     * 4-wide size; taking the min of those clips the agenda with empty space
+     * still sitting on the right.
+     */
+    fun pickLargestPortraitWidthDp(widthsDp: List<Float>): Int {
+        return widthsDp
+            .filter { it in PORTRAIT_WIDTH_MIN_DP..PORTRAIT_WIDTH_MAX_DP }
+            .maxOrNull()
+            ?.toInt()
+            ?: 0
+    }
+
+    /**
+     * Agenda ellipsis budget. Host options under-report on Niagara (often 0 or
+     * the 4-wide worst-case ~290dp) while the glance cell is the portrait
+     * screen; take the larger so the title can use the empty right side.
+     */
+    fun resolveAgendaWidgetWidthDp(allocatedWidthDp: Int, screenWidthDp: Float): Float {
+        val reported = allocatedWidthDp.toFloat()
+        val best = maxOf(reported, screenWidthDp)
+        return when {
+            best >= PORTRAIT_WIDTH_MIN_DP -> best.coerceAtMost(600f)
+            else -> FALLBACK_WIDGET_WIDTH_DP
         }
     }
 
@@ -353,8 +384,8 @@ internal object GlanceRenderer {
             // suffix (event time) is never clipped. Measured with the exact
             // row paint so the budget is pixel-exact with the bitmap below.
             val density = context.resources.displayMetrics.density
-            val widgetWidthDp =
-                if (maxAllocatedWidthDp > 0) maxAllocatedWidthDp.toFloat() else FALLBACK_WIDGET_WIDTH_DP
+            val screenWidthDp = context.resources.displayMetrics.widthPixels / density
+            val widgetWidthDp = resolveAgendaWidgetWidthDp(maxAllocatedWidthDp, screenWidthDp)
             val maxAgendaPx =
                 (widgetWidthDp - WIDGET_PADDING_START_DP - WIDGET_PADDING_END_DP - AGENDA_WIDTH_SAFETY_DP) * density
             val rowPx = TypedValue.applyDimension(
