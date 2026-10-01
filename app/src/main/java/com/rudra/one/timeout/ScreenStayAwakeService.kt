@@ -46,6 +46,20 @@ class ScreenStayAwakeService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var screenStateReceiver: BroadcastReceiver? = null
     private var timeoutObserver: ContentObserver? = null
+    private val reassertRunnable = object : Runnable {
+        override fun run() {
+            if (!ScreenTimeoutHelper.isTileActive(this@ScreenStayAwakeService)) {
+                stopSelf()
+                return
+            }
+            ScreenTimeoutHelper.ensureActiveSession(
+                this@ScreenStayAwakeService,
+                allowServiceStart = false
+            )
+            startForegroundWithNotification()
+            handler.postDelayed(this, REASSERT_INTERVAL_MS)
+        }
+    }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -71,8 +85,8 @@ class ScreenStayAwakeService : Service() {
                 // Null intent = system restart: only resume if the session is still valid.
                 // Validation happens BEFORE any startForeground to avoid a transient
                 // "active" flap when the session already expired (remaining==0).
-                if (!ScreenTimeoutHelper.isTileActive(this) || ScreenTimeoutHelper.isPowerSaveMode(this)) {
-                    Log.i(TAG, "No active session or Battery Saver on; stopping without startForeground")
+                if (!ScreenTimeoutHelper.isTileActive(this)) {
+                    Log.i(TAG, "No active session; stopping without startForeground")
                     stopSelf()
                     return START_NOT_STICKY
                 }
@@ -83,6 +97,8 @@ class ScreenStayAwakeService : Service() {
                 }
                 startForegroundWithNotification()
                 acquireWakeLockForRemaining()
+                handler.removeCallbacks(reassertRunnable)
+                handler.postDelayed(reassertRunnable, REASSERT_INTERVAL_MS)
                 return START_STICKY
             }
             else -> {
@@ -95,6 +111,7 @@ class ScreenStayAwakeService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         Log.i(TAG, "onDestroy; unregistering receivers, releasing WakeLock")
+        handler.removeCallbacks(reassertRunnable)
         unregisterScreenStateReceiver()
         unregisterTimeoutObserver()
         releaseWakeLock()
@@ -110,12 +127,6 @@ class ScreenStayAwakeService : Service() {
         try {
             releaseWakeLock()
             if (!ScreenTimeoutHelper.isTileActive(this)) {
-                stopSelf()
-                return
-            }
-            if (ScreenTimeoutHelper.isPowerSaveMode(this)) {
-                Log.i(TAG, "Battery Saver is active; deactivating stay-awake session and stopping service")
-                ScreenTimeoutHelper.deactivate(this)
                 stopSelf()
                 return
             }
@@ -175,11 +186,11 @@ class ScreenStayAwakeService : Service() {
             override fun onReceive(context: Context, intent: Intent?) {
                 when (intent?.action) {
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
-                        if (ScreenTimeoutHelper.isPowerSaveMode(context)) {
-                            Log.i(TAG, "Battery Saver turned on; deactivating stay-awake session and stopping service")
-                            ScreenTimeoutHelper.deactivate(this@ScreenStayAwakeService)
-                            stopSelf()
-                        }
+                        Log.i(TAG, "Power save changed; re-asserting stay-awake session")
+                        ScreenTimeoutHelper.ensureActiveSession(
+                            this@ScreenStayAwakeService,
+                            allowServiceStart = false
+                        )
                     }
                     Intent.ACTION_SCREEN_OFF -> {
                         Log.d(TAG, "Screen turned off; releasing wake lock to save battery and avoid OEM kill")
@@ -187,12 +198,7 @@ class ScreenStayAwakeService : Service() {
                     }
                     Intent.ACTION_SCREEN_ON,
                     Intent.ACTION_USER_PRESENT -> {
-                        if (!ScreenTimeoutHelper.isTileActive(this@ScreenStayAwakeService) ||
-                            ScreenTimeoutHelper.isPowerSaveMode(this@ScreenStayAwakeService)
-                        ) {
-                            if (ScreenTimeoutHelper.isPowerSaveMode(this@ScreenStayAwakeService)) {
-                                ScreenTimeoutHelper.deactivate(this@ScreenStayAwakeService)
-                            }
+                        if (!ScreenTimeoutHelper.isTileActive(this@ScreenStayAwakeService)) {
                             stopSelf()
                         } else {
                             Log.d(TAG, "Screen turned on; reacquiring wake lock for remaining session")
@@ -343,6 +349,7 @@ class ScreenStayAwakeService : Service() {
 
         private const val CHANNEL_ID = "screen_stay_awake"
         private const val NOTIFICATION_ID = 8802
+        private const val REASSERT_INTERVAL_MS = 15_000L
 
         @Volatile var isRunning: Boolean = false
             private set

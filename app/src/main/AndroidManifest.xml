@@ -73,6 +73,18 @@
             </intent-filter>
         </activity>
 
+        <!-- QS tile trampoline: ColorOS only honors SCREEN_OFF_TIMEOUT writes and
+             FGS starts from a resumed Activity, not from TileService.onClick. -->
+        <activity
+            android:name=".timeout.TimeoutToggleActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity=""
+            android:theme="@style/Theme.TimeoutTrampoline" />
+
         <receiver
             android:name=".widget.NiagaraGlanceWidgetReceiver"
             android:label="@string/widget_name"

@@ -285,14 +285,17 @@ object ScreenTimeoutHelper {
      * Read the current system screen off timeout in milliseconds.
      */
     fun getCurrentTimeout(context: Context): Int {
+        val cr = context.contentResolver
         return try {
-            Settings.System.getInt(
-                context.contentResolver,
-                Settings.System.SCREEN_OFF_TIMEOUT
-            )
+            Settings.System.getLong(cr, Settings.System.SCREEN_OFF_TIMEOUT, TIMEOUT_30S.toLong())
+                .toInt()
         } catch (e: Exception) {
-            Log.w(TAG, "Could not read SCREEN_OFF_TIMEOUT, defaulting to 30s", e)
-            TIMEOUT_30S
+            try {
+                Settings.System.getInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, TIMEOUT_30S)
+            } catch (e2: Exception) {
+                Log.w(TAG, "Could not read SCREEN_OFF_TIMEOUT, defaulting to 30s", e2)
+                TIMEOUT_30S
+            }
         }
     }
 
@@ -305,28 +308,23 @@ object ScreenTimeoutHelper {
      * first snapshot; [activate] still starts the WakeLock session if this returns false.
      */
     fun setTimeout(context: Context, timeoutMs: Int): Boolean {
-        if (!hasWriteSettingsPermission(context)) {
-            Log.w(TAG, "Cannot set timeout: WRITE_SETTINGS permission not granted")
-            return false
-        }
-        val putSuccess = try {
-            Settings.System.putInt(
-                context.contentResolver,
-                Settings.System.SCREEN_OFF_TIMEOUT,
-                timeoutMs
-            )
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to set SCREEN_OFF_TIMEOUT to $timeoutMs", e)
-            false
-        }
-        if (!putSuccess) {
-            // ColorOS sometimes reports false then still stores a clamped value.
-            val anyway = getCurrentTimeout(context)
-            if (isWriteAccepted(timeoutMs, anyway)) {
-                Log.i(TAG, "setTimeout: putInt=false but read-back $anyway accepted for $timeoutMs")
-                return true
+        val resolvers = linkedSetOf(context.contentResolver, context.applicationContext.contentResolver)
+        var anyPut = false
+        for (cr in resolvers) {
+            try {
+                anyPut = Settings.System.putInt(cr, Settings.System.SCREEN_OFF_TIMEOUT, timeoutMs) || anyPut
+            } catch (e: Exception) {
+                Log.w(TAG, "putInt SCREEN_OFF_TIMEOUT=$timeoutMs failed", e)
             }
-            return false
+            try {
+                anyPut = Settings.System.putLong(
+                    cr,
+                    Settings.System.SCREEN_OFF_TIMEOUT,
+                    timeoutMs.toLong()
+                ) || anyPut
+            } catch (e: Exception) {
+                Log.w(TAG, "putLong SCREEN_OFF_TIMEOUT=$timeoutMs failed", e)
+            }
         }
 
         var readBack = getCurrentTimeout(context)
@@ -335,7 +333,10 @@ object ScreenTimeoutHelper {
             readBack = getCurrentTimeout(context)
             accepted = isWriteAccepted(requested = timeoutMs, actual = readBack)
         }
-        Log.d(TAG, "setTimeout: requested=$timeoutMs, readBack=$readBack, putIntSuccess=$putSuccess, accepted=$accepted")
+        Log.i(
+            TAG,
+            "setTimeout: requested=$timeoutMs readBack=$readBack put=$anyPut accepted=$accepted canWrite=${hasWriteSettingsPermission(context)}"
+        )
         return accepted
     }
 
@@ -525,15 +526,14 @@ object ScreenTimeoutHelper {
      * QS tile "Failed to update screen timeout. Check permissions." false negative
      * when ColorOS stored 10m instead of 30m, or ignored the write entirely.
      *
-     * The only hard failure is Battery Saver, which fights both Settings and WakeLocks.
+     * Battery Saver is logged but no longer aborts: ColorOS reports it while
+     * "intelligent power saving" is on, which previously made the tile always fail.
      *
-     * @return the session timeout (always [TIMEOUT_30M] for remaining-time), or null
-     * only when Battery Saver is on.
+     * @return the session timeout (always [TIMEOUT_30M] for remaining-time).
      */
     fun activate(context: Context, manageService: Boolean = true): Int? {
         if (isPowerSaveMode(context)) {
-            Log.w(TAG, "Cannot activate: Battery Saver (Power Save Mode) is active")
-            return null
+            Log.w(TAG, "Battery Saver is on; activating anyway (Settings + WakeLock)")
         }
 
         // Already active (e.g. double-tap): just ensure everything is intact.
@@ -557,28 +557,24 @@ object ScreenTimeoutHelper {
         var success10m = false
         var readBack10m = currentTimeout
 
-        if (hasWriteSettingsPermission(context)) {
+        success30m = setTimeout(context, TIMEOUT_30M)
+        readBack30m = getCurrentTimeout(context)
+        if (shouldReverifyWrite(success30m, readBack30m, TIMEOUT_30M)) {
+            Log.i(TAG, "30m read-back already accepted ($readBack30m ms); re-verifying once")
             success30m = setTimeout(context, TIMEOUT_30M)
             readBack30m = getCurrentTimeout(context)
-            if (shouldReverifyWrite(success30m, readBack30m, TIMEOUT_30M)) {
-                Log.i(TAG, "30m read-back already accepted ($readBack30m ms); re-verifying once")
-                success30m = setTimeout(context, TIMEOUT_30M)
-                readBack30m = getCurrentTimeout(context)
-            }
+        }
 
-            readBack10m = readBack30m
-            if (shouldAttempt10mFallback(success30m, readBack30m)) {
-                Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack30m); attempting 10m fallback ($TIMEOUT_10M)")
+        readBack10m = readBack30m
+        if (shouldAttempt10mFallback(success30m, readBack30m)) {
+            Log.w(TAG, "OEM rejected 30m ($TIMEOUT_30M, now $readBack30m); attempting 10m fallback ($TIMEOUT_10M)")
+            success10m = setTimeout(context, TIMEOUT_10M)
+            readBack10m = getCurrentTimeout(context)
+            if (shouldReverifyWrite(success10m, readBack10m, TIMEOUT_10M)) {
+                Log.i(TAG, "10m read-back already accepted ($readBack10m ms); re-verifying once")
                 success10m = setTimeout(context, TIMEOUT_10M)
                 readBack10m = getCurrentTimeout(context)
-                if (shouldReverifyWrite(success10m, readBack10m, TIMEOUT_10M)) {
-                    Log.i(TAG, "10m read-back already accepted ($readBack10m ms); re-verifying once")
-                    success10m = setTimeout(context, TIMEOUT_10M)
-                    readBack10m = getCurrentTimeout(context)
-                }
             }
-        } else {
-            Log.i(TAG, "WRITE_SETTINGS not granted; activating WakeLock-only 30m session")
         }
 
         val settingsApplied = resolveAppliedTimeout(
@@ -852,12 +848,6 @@ object ScreenTimeoutHelper {
      */
     fun ensureActiveSession(context: Context, allowServiceStart: Boolean = false) {
         if (!isTileActive(context)) return
-
-        if (isPowerSaveMode(context)) {
-            Log.i(TAG, "Power Save Mode active during ensureActiveSession; deactivating")
-            deactivate(context)
-            return
-        }
 
         val remaining = getRemainingTimeMs(context)
         if (remaining <= 0) {

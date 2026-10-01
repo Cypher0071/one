@@ -1,5 +1,7 @@
 package com.rudra.one.service
 
+import android.annotation.SuppressLint
+import android.app.PendingIntent
 import android.database.ContentObserver
 import android.graphics.drawable.Icon
 import android.os.Build
@@ -9,17 +11,16 @@ import android.provider.Settings
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
-import android.widget.Toast
 import com.rudra.one.R
 import com.rudra.one.timeout.ScreenTimeoutHelper
+import com.rudra.one.timeout.TimeoutToggleActivity
 
 /**
- * Quick Settings Tile service that toggles 30-minute screen timeout on click.
+ * Quick Settings Tile that toggles a 30-minute keep-awake session.
  *
- * Realme UI 7 note: the Auto screen off ladder tops out at 30 minutes, so the tile
- * toggles between the user's previous value and 30m. The physical keep-awake WakeLock
- * is owned by the foreground [com.rudra.one.timeout.ScreenStayAwakeService], never here:
- * this service is SystemUI-bound and dies with the QS panel.
+ * Clicks never write Settings or start the FGS from this service. ColorOS ignores
+ * both from a SystemUI-bound TileService. The click collapses QS and launches
+ * [TimeoutToggleActivity], which does the work while resumed.
  */
 class ScreenTimeoutTileService : TileService() {
 
@@ -36,6 +37,7 @@ class ScreenTimeoutTileService : TileService() {
         // Background context: re-assert setting + alarm, but never start the FGS here
         // (ForegroundServiceStartNotAllowedException on Android 12+).
         ScreenTimeoutHelper.ensureActiveSession(this, allowServiceStart = false)
+        bindClickToTrampoline()
         updateTileState()
         registerObserver()
     }
@@ -47,51 +49,47 @@ class ScreenTimeoutTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        // QS tiles are commonly tapped from the lock screen. Writing system settings and
-        // collapsing into Settings both misbehave behind the keyguard, so route through
-        // the system unlock challenge first (per TileService docs: isLocked/unlockAndRun).
+        // API 34+ uses activityLaunchForClick so SystemUI never delivers onClick.
+        // Older ColorOS still lands here: collapse the panel into the trampoline.
         if (isLocked) {
-            unlockAndRun { handleClick() }
+            unlockAndRun { launchTrampoline() }
             return
         }
-        handleClick()
+        launchTrampoline()
     }
 
-    private fun handleClick() {
-        val wasActive = ScreenTimeoutHelper.isTileActive(this)
-        if (!wasActive && ScreenTimeoutHelper.isPowerSaveMode(this)) {
-            Toast.makeText(
-                this,
-                getString(R.string.screen_timeout_power_save_toast),
-                Toast.LENGTH_LONG
-            ).show()
-            updateTileState()
-            return
+    private fun bindClickToTrampoline() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) return
+        val tile = qsTile ?: return
+        try {
+            tile.activityLaunchForClick = trampolinePendingIntent()
+            tile.updateTile()
+        } catch (e: Exception) {
+            Log.w(TAG, "Failed to bind tile click to trampoline", e)
         }
+    }
 
-        // User tap = foreground interaction: starting the keep-awake FGS is allowed here.
-        // WRITE_SETTINGS is best-effort; the WakeLock session starts either way.
-        val newTimeout = ScreenTimeoutHelper.toggleTimeout(this, manageService = true)
+    private fun trampolinePendingIntent(): PendingIntent {
+        return PendingIntent.getActivity(
+            this,
+            7101,
+            TimeoutToggleActivity.intent(this),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
 
-        if (newTimeout != null) {
-            updateTileState(if (wasActive) newTimeout else null)
-            val verbose = if (!wasActive) {
-                ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.TIMEOUT_30M)
+    @SuppressLint("StartActivityAndCollapseDeprecated")
+    private fun launchTrampoline() {
+        val intent = TimeoutToggleActivity.intent(this)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startActivityAndCollapse(trampolinePendingIntent())
             } else {
-                ScreenTimeoutHelper.formatTimeoutVerbose(newTimeout)
+                @Suppress("DEPRECATION")
+                startActivityAndCollapse(intent)
             }
-            Toast.makeText(
-                this,
-                getString(R.string.screen_timeout_set_toast, verbose),
-                Toast.LENGTH_SHORT
-            ).show()
-        } else {
-            Toast.makeText(
-                this,
-                getString(R.string.screen_timeout_failed_toast),
-                Toast.LENGTH_SHORT
-            ).show()
-            updateTileState()
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to launch timeout trampoline from tile", e)
         }
     }
 

@@ -307,12 +307,13 @@ fun OneAppScreen() {
                             Toast.LENGTH_SHORT
                         ).show()
                     } else {
-                        if (ScreenTimeoutHelper.isPowerSaveMode(context)) {
+                        if (!ScreenTimeoutHelper.hasWriteSettingsPermission(context)) {
                             Toast.makeText(
                                 context,
-                                context.getString(R.string.screen_timeout_power_save_toast),
+                                context.getString(R.string.permission_write_settings_toast),
                                 Toast.LENGTH_LONG
                             ).show()
+                            ScreenTimeoutHelper.openWriteSettings(context)
                         } else {
                             val applied = ScreenTimeoutHelper.activate(context, manageService = true)
                             if (applied == null) {
