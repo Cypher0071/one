@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 12+ backup / device transfer. Keep-awake session state describes THIS
+     device's Auto screen off and boot; restoring it elsewhere could write a stale
+     timeout. Widget caches are cheap to rebuild and would restore stale data. -->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="sharedpref" path="keep_awake_session.xml" />
+        <exclude domain="sharedpref" path="screen_timeout_prefs.xml" />
+        <exclude domain="sharedpref" path="glance_cache.xml" />
+        <exclude domain="sharedpref" path="weather_location.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="sharedpref" path="keep_awake_session.xml" />
+        <exclude domain="sharedpref" path="screen_timeout_prefs.xml" />
+        <exclude domain="sharedpref" path="glance_cache.xml" />
+        <exclude domain="sharedpref" path="weather_location.xml" />
+    </device-transfer>
+</data-extraction-rules>

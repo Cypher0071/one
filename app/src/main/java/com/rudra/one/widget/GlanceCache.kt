@@ -19,9 +19,14 @@ internal object GlanceCache {
     private const val WEATHER_TTL_MS = 10 * 60 * 1000L
     private const val CALENDAR_EMPTY_REFRESH_MS = 5 * 60 * 1000L
     private const val CALENDAR_STALE_REFRESH_MS = 15 * 60 * 1000L
+    /** After a failed fetch, wait this long before trying again (offline / no location). */
+    const val WEATHER_RETRY_MS = 2 * 60 * 1000L
+    /** A real reading older than this is no longer shown; "--°" is more honest. */
+    const val WEATHER_MAX_DISPLAY_AGE_MS = 3 * 60 * 60 * 1000L
 
     @Volatile var memoryWeather: WeatherInfo? = null
     @Volatile var memoryWeatherAt: Long = 0L
+    @Volatile var lastWeatherAttemptAt: Long = 0L
 
     @Volatile var memoryEvent: CalendarEventDetails? = null
     @Volatile var memoryCalendarFetchedAt: Long = 0L
@@ -53,37 +58,59 @@ internal object GlanceCache {
         }
     }
 
+    /**
+     * Last REAL reading (memory, else disk), shown up to [WEATHER_MAX_DISPLAY_AGE_MS]
+     * old. Before any reading exists it is [WeatherInfo.UNKNOWN], never a made-up value.
+     * Disk stores the WMO weather code, not a drawable id: resource ids change between
+     * builds, so a persisted id could point at the wrong icon after an update.
+     */
     fun weather(context: Context, now: Long = System.currentTimeMillis()): WeatherInfo {
         memoryWeather?.let { cached ->
-            if (now - memoryWeatherAt < WEATHER_TTL_MS) return cached
+            if (now - memoryWeatherAt < WEATHER_MAX_DISPLAY_AGE_MS) return cached
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val at = prefs.getLong("weather_at", 0L)
         val temp = prefs.getString("weather_temp", null)
-        val icon = prefs.getInt("weather_icon", 0)
-        if (temp != null && icon != 0 && now - at < WEATHER_TTL_MS) {
-            return WeatherInfo(temp, icon).also {
+        val code = prefs.getInt("weather_code", -1)
+        if (temp != null && code >= 0 && now - at in 0 until WEATHER_MAX_DISPLAY_AGE_MS) {
+            val isDay = prefs.getBoolean("weather_is_day", true)
+            return WeatherInfo(temp, WeatherHelper.getWeatherDrawableRes(code, isDay), code, isDay).also {
                 memoryWeather = it
                 memoryWeatherAt = at
             }
         }
-        return memoryWeather ?: WeatherHelper.cachedWeather
+        return WeatherInfo.UNKNOWN
     }
 
+    /**
+     * True when no fetch is needed now: a successful reading within the TTL, or a
+     * failed attempt within [WEATHER_RETRY_MS] (so offline does not retry every minute).
+     */
     fun weatherFresh(now: Long = System.currentTimeMillis()): Boolean {
         val mem = memoryWeather
-        return mem != null && now - memoryWeatherAt < WEATHER_TTL_MS
+        if (mem != null && now - memoryWeatherAt in 0 until WEATHER_TTL_MS) return true
+        return now - lastWeatherAttemptAt in 0 until WEATHER_RETRY_MS
+    }
+
+    fun markWeatherAttempt(now: Long = System.currentTimeMillis()) {
+        lastWeatherAttemptAt = now
+    }
+
+    /** Something that can change the result just happened (e.g. location granted). */
+    fun resetWeatherBackoff() {
+        lastWeatherAttemptAt = 0L
     }
 
     fun putWeather(context: Context, info: WeatherInfo) {
         val now = System.currentTimeMillis()
         memoryWeather = info
         memoryWeatherAt = now
-        WeatherHelper.cachedWeather = info
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("weather_temp", info.temperature)
-            .putInt("weather_icon", info.iconRes)
+            .putInt("weather_code", info.code)
+            .putBoolean("weather_is_day", info.isDay)
             .putLong("weather_at", now)
+            .remove("weather_icon")
             .apply()
     }
 
@@ -121,7 +148,7 @@ internal object GlanceCache {
 
         // 1. If event has ended, disappear immediately
         if (now >= event.endMs) {
-            memoryEvent = null
+            expireEndedEvent()
             clearPrefsAgenda(context)
             return null
         }
@@ -151,6 +178,16 @@ internal object GlanceCache {
             relativeTime = relTime,
             additionalCount = event.additionalCount
         )
+    }
+
+    /**
+     * Drops the ended event and resets the fetch clock so [shouldRefreshCalendar] is
+     * true right away. Without the reset the "no event" 5-minute back-off applied and
+     * the next event could appear up to 5 minutes late.
+     */
+    fun expireEndedEvent() {
+        memoryEvent = null
+        memoryCalendarFetchedAt = 0L
     }
 
     private fun putEvent(context: Context, details: CalendarEventDetails?) {

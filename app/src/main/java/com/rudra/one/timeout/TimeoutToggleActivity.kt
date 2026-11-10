@@ -3,105 +3,83 @@ package com.rudra.one.timeout
 import android.app.Activity
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.util.Log
-import android.view.WindowManager
 import android.widget.Toast
 import com.rudra.one.R
 
 /**
- * Foreground trampoline for the Quick Settings tile.
- *
- * ColorOS/Realme ignore [android.provider.Settings.System] writes and block
- * [android.app.ForegroundServiceStartNotAllowedException] when those calls come from a
- * SystemUI-bound [android.service.quicksettings.TileService]. An Activity that is
- * actually resumed is the supported path: write Auto screen off, start the keep-awake
- * service, toast, then finish.
+ * Invisible trampoline for the Quick Settings tile. A resumed Activity is the one context
+ * where Android 12+ (and ColorOS) always allow a foreground-service start and a Settings
+ * write, so the tile hands its click to this and it finishes immediately.
  */
 class TimeoutToggleActivity : Activity() {
 
-    private val handler = Handler(Looper.getMainLooper())
     private var handled = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-            setTurnScreenOn(true)
-        }
+        handled = savedInstanceState?.getBoolean(KEY_HANDLED) ?: false
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(KEY_HANDLED, handled)
     }
 
     override fun onResume() {
         super.onResume()
-        if (handled) return
-        handled = true
-        runToggle()
-    }
-
-    private fun runToggle() {
-        try {
-            if (!ScreenTimeoutHelper.hasWriteSettingsPermission(this)) {
-                Log.i(TAG, "WRITE_SETTINGS not granted; opening system toggle")
-                Toast.makeText(
-                    applicationContext,
-                    getString(R.string.permission_write_settings_toast),
-                    Toast.LENGTH_LONG
-                ).show()
-                ScreenTimeoutHelper.openWriteSettings(this)
-                finish()
-                return
+        if (!handled) {
+            handled = true
+            try {
+                toast(toggle(this))
+            } catch (e: Exception) {
+                Log.e(TAG, "Toggle failed", e)
+                toast(getString(R.string.keep_awake_failed_toast))
             }
-
-            val wasActive = ScreenTimeoutHelper.isTileActive(this)
-            val result = ScreenTimeoutHelper.toggleTimeout(this, manageService = true)
-            val message = if (result == null) {
-                getString(R.string.screen_timeout_failed_toast)
-            } else if (wasActive) {
-                getString(
-                    R.string.screen_timeout_set_toast,
-                    ScreenTimeoutHelper.formatTimeoutVerbose(result)
-                )
-            } else {
-                getString(
-                    R.string.screen_timeout_set_toast,
-                    ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.TIMEOUT_30M)
-                )
-            }
-            Toast.makeText(applicationContext, message, Toast.LENGTH_SHORT).show()
-            ScreenTimeoutHelper.notifyTileService(this)
-        } catch (e: Exception) {
-            Log.e(TAG, "Tile trampoline toggle failed", e)
-            Toast.makeText(
-                applicationContext,
-                getString(R.string.screen_timeout_failed_toast),
-                Toast.LENGTH_LONG
-            ).show()
         }
-        // Stay resumed briefly so ColorOS actually commits the Settings write
-        // before this transparent activity disappears.
-        handler.postDelayed({ finish() }, FINISH_DELAY_MS)
+        finish()
     }
 
-    override fun onDestroy() {
-        handler.removeCallbacksAndMessages(null)
-        super.onDestroy()
+    private fun toast(message: String) {
+        Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
     }
 
     companion object {
         private const val TAG = "TimeoutToggleAct"
-        private const val FINISH_DELAY_MS = 250L
+        private const val KEY_HANDLED = "handled"
 
-        fun intent(context: Context): Intent {
-            return Intent(context, TimeoutToggleActivity::class.java).apply {
-                addFlags(
-                    Intent.FLAG_ACTIVITY_NEW_TASK or
-                        Intent.FLAG_ACTIVITY_CLEAR_TOP or
-                        Intent.FLAG_ACTIVITY_NO_ANIMATION or
-                        Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
-                )
+        fun intent(context: Context): Intent = Intent(context, TimeoutToggleActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION or
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+        )
+
+        /**
+         * Shared toggle used by the tile trampoline and the in-app button. Must run in a
+         * resumed Activity. Returns the message to show.
+         */
+        fun toggle(context: Context): String {
+            return if (KeepAwake.isActive(context)) {
+                when (val r = KeepAwake.stop(context)) {
+                    is KeepAwakeEngine.RestoreResult.Restored -> context.getString(
+                        R.string.keep_awake_off_restored_toast,
+                        KeepAwake.formatTimeoutVerbose(r.timeoutMs),
+                    )
+                    is KeepAwakeEngine.RestoreResult.Failed -> context.getString(
+                        R.string.keep_awake_off_restore_failed_toast,
+                        KeepAwake.formatTimeoutVerbose(r.originalMs),
+                    )
+                    KeepAwakeEngine.RestoreResult.NotOwed -> context.getString(R.string.keep_awake_off_toast)
+                }
+            } else {
+                val started = KeepAwake.start(context)
+                when {
+                    !started -> context.getString(R.string.keep_awake_failed_toast)
+                    !KeepAwake.canDrawOverlays(context) && !KeepAwake.canWriteSettings(context) ->
+                        context.getString(R.string.keep_awake_on_weak_toast, KeepAwake.formatEndTime(context))
+                    else -> context.getString(R.string.keep_awake_on_toast, KeepAwake.formatEndTime(context))
+                }
             }
         }
     }

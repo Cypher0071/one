@@ -81,13 +81,22 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
     override fun onReceive(context: Context, intent: Intent) {
         val action = intent.action
         when (action) {
-            Intent.ACTION_POWER_CONNECTED -> {
-                onPowerConnected(context)
-            }
-            Intent.ACTION_POWER_DISCONNECTED -> {
-                onPowerDisconnected(context)
-            }
             ACTION_FORCE_UPDATE -> {
+                // Exported receiver: anyone can send this. Ignore bursts; the real
+                // minute alarm is >= 60s apart.
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (now - lastForceUpdateAt < FORCE_UPDATE_DEBOUNCE_MS) {
+                    // Burst: skip the network refresh, but still repaint and re-arm so a
+                    // debounced REAL tick (e.g. overdue alarm + on-time alarm) never
+                    // breaks the minute chain.
+                    scheduleMinuteAlarm(context)
+                    // force=false: a spoofed burst renders nothing unless the content
+                    // changed; a real overdue tick still repaints (minute changed).
+                    pushFast(context, force = false)
+                    super.onReceive(context, intent)
+                    return
+                }
+                lastForceUpdateAt = now
                 val pendingResult = goAsync()
                 ioScope.launch {
                     try {
@@ -116,10 +125,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 }
             }
             Intent.ACTION_PROVIDER_CHANGED,
-            Intent.ACTION_USER_PRESENT,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
-            Intent.ACTION_DATE_CHANGED,
             Intent.ACTION_LOCALE_CHANGED,
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_MY_PACKAGE_REPLACED -> {
@@ -139,6 +146,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
         private const val SCREEN_ON_DEBOUNCE_MS = 10_000L
         private const val MINUTE_ALARM_REQUEST = 4401
+        private const val FORCE_UPDATE_DEBOUNCE_MS = 5_000L
 
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val mainHandler = Handler(Looper.getMainLooper())
@@ -150,7 +158,13 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         @Volatile private var chargingOverride: Boolean? = null
         @Volatile private var batteryMonitor: BroadcastReceiver? = null
         @Volatile private var retryGeneration: Int = 0
-        @Volatile private var fullJob: Job? = null
+        @Volatile private var lastForceUpdateAt: Long = 0L
+
+        // pushFull coalescing (see pushFull). Guarded by fullLock.
+        private val fullLock = Any()
+        private var fullJob: Job? = null
+        private var fullRerun = false
+        private val fullPendingResults = mutableListOf<BroadcastReceiver.PendingResult>()
 
         fun ensureMonitor(context: Context) = ensureBatteryMonitorRegistered(context)
 
@@ -252,14 +266,38 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             )
         }
 
+        /**
+         * Network/provider refresh. Overlapping triggers are coalesced, never
+         * cancelled: cancelling restarted the up-to-10s location wait on every
+         * screen-on/plug event, so in a burst the weather could never finish.
+         * A trigger arriving mid-run schedules exactly one more pass.
+         */
         private fun pushFull(context: Context, pendingResult: BroadcastReceiver.PendingResult? = null) {
             val app = context.applicationContext
             ensureBatteryMonitorRegistered(app)
-            fullJob?.cancel()
-            fullJob = ioScope.launch {
+            synchronized(fullLock) {
+                pendingResult?.let { fullPendingResults += it }
+                if (fullJob?.isActive == true) {
+                    fullRerun = true
+                    return
+                }
+                fullJob = ioScope.launch { runFullPasses(app) }
+            }
+        }
+
+        private suspend fun runFullPasses(app: Context) {
+            while (true) {
+                // Results queued before this pass are finished by it, so a goAsync()
+                // broadcast waits at most ~one pass, never an unbounded rerun chain.
+                val owned = synchronized(fullLock) {
+                    fullRerun = false
+                    fullPendingResults.toList().also { fullPendingResults.clear() }
+                }
                 try {
                     if (!GlanceCache.weatherFresh()) {
-                        GlanceCache.putWeather(app, WeatherHelper.fetchWeather(app))
+                        GlanceCache.markWeatherAttempt()
+                        // null = unknown: keep showing the last real reading.
+                        WeatherHelper.fetchWeather(app)?.let { GlanceCache.putWeather(app, it) }
                     }
                     // Do NOT overwrite the cached event when permission is denied:
                     // getNextEventDetails() returns null in that case, which would
@@ -271,17 +309,47 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                         // overwrite newer results (e.g. resurrect a deleted event).
                         GlanceCache.publishCalendarResult(app, gen, details)
                     }
-                    mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
                     Log.w(TAG, "pushFull failed", e)
-                    mainHandler.post { pushFast(app, force = true) }
                 } finally {
-                    try {
-                        pendingResult?.finish()
-                    } catch (_: Exception) {
+                    mainHandler.post { pushFast(app, force = true) }
+                    for (pr in owned) {
+                        try {
+                            pr.finish()
+                        } catch (_: Exception) {
+                        }
                     }
                 }
+                val again = synchronized(fullLock) {
+                    if (fullRerun) true else {
+                        fullJob = null
+                        false
+                    }
+                }
+                if (!again) return
             }
+        }
+
+        /**
+         * Network/provider pass only if weather or calendar is stale, at most once per
+         * [SCREEN_ON_DEBOUNCE_MS]. Called on screen-on by the fallback monitor and by the
+         * glance service (screen-on + its minute ticker), whichever one is active.
+         */
+        fun refreshIfStale(context: Context) {
+            // Debounce on the monotonic clock: a wall-clock change (time set back) must
+            // not block refreshes until the clock catches up again.
+            val nowElapsed = android.os.SystemClock.elapsedRealtime()
+            if (lastScreenOnRefreshMs != 0L && nowElapsed - lastScreenOnRefreshMs <= SCREEN_ON_DEBOUNCE_MS) return
+            val now = System.currentTimeMillis()
+            if (GlanceCache.weatherFresh(now) && !GlanceCache.shouldRefreshCalendar(now)) return
+            lastScreenOnRefreshMs = nowElapsed
+            pushFull(context)
+        }
+
+        /** Fetch weather now, ignoring the failure back-off (location just granted). */
+        fun refreshWeatherNow(context: Context) {
+            GlanceCache.resetWeatherBackoff()
+            updateAllWidgets(context)
         }
 
         fun refreshCalendar(context: Context) {
@@ -335,15 +403,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             // +10ms offset guarantees crossing into the new minute with sub-second accuracy
             val next = ((now / 60_000L) + 1L) * 60_000L + 10L
             val pi = minutePendingIntent(app)
+            // RTC (not RTC_WAKEUP): nobody sees the widget with the screen off, so the
+            // tick must not wake the CPU 1440x/day. A missed tick is delivered as soon
+            // as the device wakes, and SCREEN_ON repaints immediately anyway.
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
-                } else {
-                    am.setExact(AlarmManager.RTC_WAKEUP, next, pi)
-                }
+                am.setExact(AlarmManager.RTC, next, pi)
             } catch (_: SecurityException) {
                 try {
-                    am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, next, pi)
+                    am.set(AlarmManager.RTC, next, pi)
                 } catch (_: Exception) {
                 }
             } catch (_: Exception) {
@@ -374,9 +441,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         }
 
         /**
-         * ACTION_BATTERY_CHANGED / ACTION_SCREEN_ON / TIME_TICK are not delivered to
-         * manifest receivers. A runtime receiver on the application context covers
-         * them for as long as the process is alive; POWER_* manifest actions re-arm it.
+         * ACTION_BATTERY_CHANGED / SCREEN_ON / USER_PRESENT / TIME_TICK / POWER_* are not
+         * delivered to manifest receivers (Android 8+ implicit-broadcast limits). This
+         * runtime receiver covers them while the process is alive and the glance service
+         * is not running; the service owns its own receiver and unregisters this one
+         * ([releaseMonitorForService]) so every event is handled exactly once.
          */
         @Synchronized
         fun ensureBatteryMonitorRegistered(context: Context) {
@@ -424,14 +493,13 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 Intent.ACTION_SCREEN_ON, Intent.ACTION_USER_PRESENT -> {
                     pushFast(appContext, force = true)
                     scheduleMinuteAlarm(appContext)
-                    val now = System.currentTimeMillis()
-                    if (now - lastScreenOnRefreshMs > SCREEN_ON_DEBOUNCE_MS) {
-                        lastScreenOnRefreshMs = now
-                        pushFull(appContext)
-                    }
+                    refreshIfStale(appContext)
                 }
             }
         }
+
+        /** Called by the glance service when it takes over event handling. */
+        fun releaseMonitorForService(context: Context) = unregisterBatteryMonitor(context)
 
         @Synchronized
         private fun unregisterBatteryMonitor(context: Context) {

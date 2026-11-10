@@ -831,7 +831,7 @@ class GlanceWidgetLogicTest {
         val generalFilters = intentFilters.filter { filter ->
             val actions = filter.getElementsByTagName("action")
             (0 until actions.length).any {
-                (actions.item(it) as org.w3c.dom.Element).getAttribute("android:name") == "android.intent.action.USER_PRESENT"
+                (actions.item(it) as org.w3c.dom.Element).getAttribute("android:name") == "com.rudra.one.widget.ACTION_FORCE_UPDATE"
             }
         }
         assertEquals("General broadcast filter must exist", 1, generalFilters.size)

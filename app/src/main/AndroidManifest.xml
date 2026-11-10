@@ -15,6 +15,8 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Optional: keep-awake overlay window (FLAG_KEEP_SCREEN_ON), the most reliable hold. -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 
     <!-- Package visibility for the widget's tap targets (Android 11+ filters
          resolve/query results without these; clicks would otherwise silently fail).
@@ -58,6 +60,8 @@
     <application
         android:name=".OneApp"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -73,15 +77,14 @@
             </intent-filter>
         </activity>
 
-        <!-- QS tile trampoline: ColorOS only honors SCREEN_OFF_TIMEOUT writes and
-             FGS starts from a resumed Activity, not from TileService.onClick. -->
+        <!-- QS tile trampoline: a resumed Activity is the one context where FGS starts
+             and Settings writes are always allowed. -->
         <activity
             android:name=".timeout.TimeoutToggleActivity"
             android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"
             android:showWhenLocked="true"
-            android:turnScreenOn="true"
             android:taskAffinity=""
             android:theme="@style/Theme.TimeoutTrampoline" />
 
@@ -94,14 +97,13 @@
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
             </intent-filter>
-            <!-- General system & custom broadcasts (all carry null data URI) -->
+            <!-- System & custom broadcasts (all carry null data URI). Only broadcasts
+                 exempt from Android 8+ implicit-broadcast limits are listed: POWER_*,
+                 USER_PRESENT and DATE_CHANGED are never delivered to manifest receivers
+                 and are handled by runtime receivers (glance service / monitor). -->
             <intent-filter>
-                <action android:name="android.intent.action.ACTION_POWER_CONNECTED" />
-                <action android:name="android.intent.action.ACTION_POWER_DISCONNECTED" />
-                <action android:name="android.intent.action.USER_PRESENT" />
                 <action android:name="android.intent.action.TIME_SET" />
                 <action android:name="android.intent.action.TIMEZONE_CHANGED" />
-                <action android:name="android.intent.action.DATE_CHANGED" />
                 <action android:name="android.intent.action.LOCALE_CHANGED" />
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
@@ -127,7 +129,7 @@
         </service>
 
         <service
-            android:name=".timeout.ScreenStayAwakeService"
+            android:name=".timeout.KeepAwakeService"
             android:exported="false"
             android:foregroundServiceType="specialUse">
             <property
@@ -146,29 +148,14 @@
             </intent-filter>
         </service>
 
-        <!-- App-private auto-expire alarm. Explicit PendingIntent still reaches a
-             non-exported receiver, and this stops other apps killing the session. -->
+        <!-- Keep-awake expiry alarm (explicit intent) + boot/update repair. Exported for the
+             implicit boot broadcasts; every action only runs the idempotent reconcile, which
+             ends a session only if it really expired, so spoofed broadcasts are harmless. -->
         <receiver
-            android:name=".timeout.ScreenTimeoutReceiver"
-            android:exported="false">
-            <intent-filter>
-                <action android:name="com.rudra.one.timeout.ACTION_TIMEOUT_EXPIRED" />
-            </intent-filter>
-        </receiver>
-
-        <!-- Implicit boot broadcasts require an exported receiver. Never starts the
-             foreground service here (background-start restriction on Android 12+).
-             LOCKED_BOOT_COMPLETED requires directBootAware=true or it never fires;
-             LOCKED_BOOT path only logs and defers until unlock (credential-encrypted
-             prefs/Settings unavailable during locked boot). Unlocked BOOT path uses
-             SharedPrefs + AlarmManager only, no network, via ensureActiveSession. -->
-        <receiver
-            android:name=".timeout.ScreenTimeoutBootReceiver"
-            android:exported="true"
-            android:directBootAware="true">
+            android:name=".timeout.KeepAwakeReceiver"
+            android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
-                <action android:name="android.intent.action.LOCKED_BOOT_COMPLETED" />
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>

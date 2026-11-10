@@ -1,7 +1,7 @@
 package com.rudra.one
 
 import android.app.Application
-import com.rudra.one.timeout.ScreenTimeoutHelper
+import com.rudra.one.timeout.KeepAwake
 import com.rudra.one.widget.GlanceRenderer
 import com.rudra.one.widget.NiagaraGlanceService
 import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
@@ -14,10 +14,8 @@ class OneApp : Application() {
         NiagaraGlanceWidgetReceiver.pushFast(this, force = true)
         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this)
         NiagaraGlanceService.startIfWidgetsExist(this)
-        if (ScreenTimeoutHelper.isTileActive(this)) {
-            // App cold start can run in the background (e.g. after boot): re-assert the
-            // setting + alarm, but never start the foreground service from here.
-            ScreenTimeoutHelper.ensureActiveSession(this, allowServiceStart = false)
-        }
+        // Ends an expired session / retries an owed restore. Background-safe: a refused
+        // service start is caught and the expiry alarm still ends the session.
+        KeepAwake.reconcile(this)
     }
 }

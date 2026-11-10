@@ -24,7 +24,6 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.rudra.one.MainActivity
 import com.rudra.one.R
-import com.rudra.one.widget.data.BatteryHelper
 import com.rudra.one.widget.data.CalendarHelper
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -64,6 +63,9 @@ class NiagaraGlanceService : Service() {
             setReferenceCounted(false)
         }
         startForegroundWithNotification()
+        // This service's receiver now handles battery/screen/time events; drop the
+        // app-level fallback monitor so each event is processed once, not twice.
+        NiagaraGlanceWidgetReceiver.releaseMonitorForService(this)
         registerInternalReceiver()
         registerCalendarObserver()
         startTicker()
@@ -213,6 +215,10 @@ class NiagaraGlanceService : Service() {
                 // Push clock update instantly at the top of the minute
                 NiagaraGlanceWidgetReceiver.pushFast(this@NiagaraGlanceService, force = true)
                 NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(this@NiagaraGlanceService)
+                // The ticker re-arms the minute alarm before it can fire, so it also owns
+                // the periodic stale-weather refresh, only while someone can see the widget.
+                val interactive = getSystemService(android.os.PowerManager::class.java)?.isInteractive == true
+                if (interactive) NiagaraGlanceWidgetReceiver.refreshIfStale(this@NiagaraGlanceService)
             }
         }
     }
@@ -231,13 +237,15 @@ class NiagaraGlanceService : Service() {
                         acquireBriefWakeLock(2000L)
                         NiagaraGlanceWidgetReceiver.pushFast(context, force = true)
                         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
+                        // This receiver replaces the app-level monitor while the service
+                        // runs, so it must also do the monitor's stale weather refresh.
+                        NiagaraGlanceWidgetReceiver.refreshIfStale(context)
                         startTicker()
                     }
                     Intent.ACTION_SCREEN_OFF -> {
                         NiagaraGlanceWidgetReceiver.scheduleMinuteAlarm(context)
                     }
                     Intent.ACTION_BATTERY_CHANGED -> {
-                        val info = BatteryHelper.parseBatteryIntent(intent)
                         NiagaraGlanceWidgetReceiver.pushFast(context, force = false)
                     }
                     Intent.ACTION_POWER_CONNECTED -> {
@@ -270,7 +278,6 @@ class NiagaraGlanceService : Service() {
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_DATE_CHANGED)
             addAction(Intent.ACTION_LOCALE_CHANGED)
-            priority = IntentFilter.SYSTEM_HIGH_PRIORITY
         }
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
