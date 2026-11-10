@@ -46,11 +46,13 @@ object CalendarHelper {
     }
 
     /**
-     * SQL filter for Instances: drops canceled + declined, keeps NULL status
+     * SQL filter for Instances: only calendars the user has switched on in their
+     * calendar app (VISIBLE = 1), drops canceled + declined, keeps NULL status
      * (plain guest-less events). Exposed for unit tests.
      */
     fun buildInstanceSelection(): Pair<String, Array<String>> {
-        val selection = "(${CalendarContract.Instances.STATUS} IS NULL OR ${CalendarContract.Instances.STATUS} != ?) AND " +
+        val selection = "${CalendarContract.Instances.VISIBLE} = 1 AND " +
+            "(${CalendarContract.Instances.STATUS} IS NULL OR ${CalendarContract.Instances.STATUS} != ?) AND " +
             "(${CalendarContract.Instances.SELF_ATTENDEE_STATUS} IS NULL OR ${CalendarContract.Instances.SELF_ATTENDEE_STATUS} != ?)"
         val args = arrayOf(
             CalendarContract.Instances.STATUS_CANCELED.toString(),

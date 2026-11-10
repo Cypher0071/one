@@ -15,20 +15,26 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
-import java.io.BufferedReader
-import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.coroutines.resume
+import kotlin.math.roundToInt
 
 data class WeatherInfo(
     val temperature: String,
-    @DrawableRes val iconRes: Int
-)
+    @DrawableRes val iconRes: Int,
+    /** WMO weather code (persisted instead of [iconRes]); -1 when unknown. */
+    val code: Int = -1,
+    val isDay: Boolean = true
+) {
+    companion object {
+        /** Shown only before any real reading exists: no icon, no invented number. */
+        val UNKNOWN = WeatherInfo("--°", 0)
+    }
+}
 
 object WeatherHelper {
-    // Default fallback weather matching recent conditions
-    var cachedWeather: WeatherInfo = WeatherInfo("26°", R.drawable.ic_weather_rain)
+    private const val PREFS = "weather_location"
 
     /** How long a fresh location fix may take before falling back to last-known coords. */
     private const val FRESH_LOCATION_TIMEOUT_MS = 10_000L
@@ -42,62 +48,75 @@ object WeatherHelper {
     /** True when a fix taken at [fixAtMs] is still fresh enough to reuse at [nowMs]. Pure — unit-tested. */
     fun isFixReusable(fixAtMs: Long, nowMs: Long): Boolean = nowMs - fixAtMs < FIX_REUSE_MS
 
-    suspend fun fetchWeather(context: Context): WeatherInfo = withContext(Dispatchers.IO) {
+    /** Rounds like the system weather apps (26.6 -> 27, -0.4 -> 0, never "-0"). Pure — unit-tested. */
+    fun formatTemperature(celsius: Double): String {
+        val rounded = celsius.roundToInt()
+        return "${if (rounded == 0) 0 else rounded}°"
+    }
+
+    /**
+     * Current weather for the device location, or null when it cannot be known
+     * (no location at all, network/HTTP/parse failure). Never invents a value:
+     * the caller keeps showing the last real reading instead.
+     */
+    suspend fun fetchWeather(context: Context): WeatherInfo? = withContext(Dispatchers.IO) {
+        val coords = resolveCoordinates(context) ?: return@withContext null
+        var conn: HttpURLConnection? = null
         try {
-            var lat = 28.6139
-            var lon = 77.2090
-
-            val locManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-            if (locManager != null) {
-                try {
-                    // Reused fix first (re-resolved at most every 10 min),
-                    // then a fresh fix, then the last-known chain, then the
-                    // Delhi default above — so stacked triggers don't each
-                    // pay the up-to-10s location wait.
-                    val nowMs = System.currentTimeMillis()
-                    val reusedFix = lastFix?.takeIf { isFixReusable(lastFixAt, nowMs) }
-                    val fix: Location? = reusedFix
-                        ?: freshLocation(context, locManager)?.also {
-                            lastFix = it
-                            lastFixAt = nowMs
-                        }
-                        ?: locManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
-                        ?: locManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
-                    if (fix != null) {
-                        lat = fix.latitude
-                        lon = fix.longitude
-                    }
-                } catch (_: SecurityException) {}
+            val url = URL(
+                "https://api.open-meteo.com/v1/forecast?latitude=${coords.first}&longitude=${coords.second}" +
+                    "&current=temperature_2m,weather_code,is_day"
+            )
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 4000
+                requestMethod = "GET"
             }
-
-            val urlString = "https://api.open-meteo.com/v1/forecast?latitude=$lat&longitude=$lon&current=temperature_2m,weather_code,is_day"
-            val url = URL(urlString)
-            val conn = url.openConnection() as HttpURLConnection
-            conn.connectTimeout = 4000
-            conn.readTimeout = 4000
-            conn.requestMethod = "GET"
-
-            if (conn.responseCode == 200) {
-                val reader = BufferedReader(InputStreamReader(conn.inputStream))
-                val response = reader.readText()
-                reader.close()
-
-                val json = JSONObject(response)
-                val current = json.getJSONObject("current")
-                val temp = current.getDouble("temperature_2m").toInt()
-                val code = current.getInt("weather_code")
-                val isDay = current.optInt("is_day", 1) == 1
-
-                val iconRes = getWeatherDrawableRes(code, isDay)
-                val result = WeatherInfo("${temp}°", iconRes)
-                cachedWeather = result
-                result
-            } else {
-                cachedWeather
-            }
-        } catch (e: Exception) {
-            cachedWeather
+            if (conn.responseCode != 200) return@withContext null
+            val response = conn.inputStream.bufferedReader().use { it.readText() }
+            val current = JSONObject(response).getJSONObject("current")
+            val temp = current.getDouble("temperature_2m")
+            val code = current.getInt("weather_code")
+            val isDay = current.optInt("is_day", 1) == 1
+            WeatherInfo(formatTemperature(temp), getWeatherDrawableRes(code, isDay), code, isDay)
+        } catch (_: Exception) {
+            null
+        } finally {
+            conn?.disconnect()
         }
+    }
+
+    /**
+     * Fresh/reused fix -> last-known fix -> last coordinates that produced a real
+     * reading. Null when none exist (e.g. location never granted): no guessed city.
+     */
+    private suspend fun resolveCoordinates(context: Context): Pair<Double, Double>? {
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val locManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val fix: Location? = if (locManager == null) null else try {
+            val nowMs = System.currentTimeMillis()
+            lastFix?.takeIf { isFixReusable(lastFixAt, nowMs) }
+                ?: freshLocation(context, locManager)?.also {
+                    lastFix = it
+                    lastFixAt = nowMs
+                }
+                ?: locManager.getLastKnownLocation(LocationManager.PASSIVE_PROVIDER)
+                ?: locManager.getLastKnownLocation(LocationManager.NETWORK_PROVIDER)
+        } catch (_: SecurityException) {
+            null
+        } catch (_: Exception) {
+            null
+        }
+        if (fix != null) {
+            prefs.edit()
+                .putString("lat", fix.latitude.toString())
+                .putString("lon", fix.longitude.toString())
+                .apply()
+            return fix.latitude to fix.longitude
+        }
+        val lat = prefs.getString("lat", null)?.toDoubleOrNull() ?: return null
+        val lon = prefs.getString("lon", null)?.toDoubleOrNull() ?: return null
+        return lat to lon
     }
 
     /**
@@ -134,6 +153,14 @@ object WeatherHelper {
                         override fun onProviderDisabled(provider: String) {
                             if (cont.isActive) cont.resume(null)
                         }
+
+                        // Abstract (no default) on API 26-29: without these overrides the
+                        // system calling them throws AbstractMethodError.
+                        override fun onProviderEnabled(provider: String) = Unit
+
+                        @Deprecated("Required on API 26-29")
+                        @Suppress("OVERRIDE_DEPRECATION")
+                        override fun onStatusChanged(provider: String?, status: Int, extras: android.os.Bundle?) = Unit
                     }
                     listener = cb
                     try {

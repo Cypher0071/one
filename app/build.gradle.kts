@@ -42,7 +42,7 @@ android {
                 // Key alias is not a secret, so a default is safe here.
                 keyAlias = System.getenv("KEY_ALIAS") ?: "one_release"
                 keyPassword = keyPw?.takeIf { it.isNotEmpty() } ?: "debug-fallback-not-for-release"
-                enableV1Signing = true
+                enableV1Signing = false // minSdk 26: v2+ signatures cover every supported device
                 enableV2Signing = true
                 enableV3Signing = true
                 enableV4Signing = false
@@ -101,11 +101,6 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
-
-    // Jetpack Glance (AppWidget)
-    implementation("androidx.glance:glance:1.1.1")
-    implementation("androidx.glance:glance-appwidget:1.1.1")
-    implementation("androidx.glance:glance-material3:1.1.1")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")

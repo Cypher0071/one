@@ -111,6 +111,14 @@ internal object GlanceRenderer {
 
     @Volatile var lastClockSp: Float = CLOCK_SP
     @Volatile private var lastHadAgendaRow: Boolean? = null
+    /** density + fontScale the cached bitmaps were drawn at. */
+    @Volatile private var lastMetricsKey: Pair<Float, Float>? = null
+
+    // Resolved tap targets (PackageManager scans are expensive; was per build, every minute).
+    private const val CLICK_TARGET_TTL_MS = 15 * 60 * 1000L
+    @Volatile private var clockIntentCache: Intent? = null
+    @Volatile private var weatherIntentCache: Intent? = null
+    @Volatile private var clickTargetsAt: Long = 0L
     private val clockBmpCache = java.util.concurrent.ConcurrentHashMap<Pair<String, Float>, Bitmap>()
 
     fun resolveClockSp(allocatedHeightDp: Int, hasAgenda: Boolean): Float {
@@ -242,6 +250,7 @@ internal object GlanceRenderer {
     }
 
     fun preRenderNextMinute(context: Context, nextMs: Long, targetSp: Float = lastClockSp) {
+        invalidateIfMetricsChanged(context)
         val roundedMs = ((nextMs + 500L) / 1000L) * 1000L
         val now = Date(roundedMs)
         val timePattern = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
@@ -291,7 +300,34 @@ internal object GlanceRenderer {
         )
     }
 
+    /**
+     * Every cached bitmap is drawn in pixels for the current density and font scale.
+     * If the user changes Display size or Font size, drop them all so the widget does
+     * not keep the old-size text until each string happens to change.
+     */
+    private fun invalidateIfMetricsChanged(context: Context) {
+        val config = context.resources.configuration
+        val key = context.resources.displayMetrics.density to config.fontScale
+        if (lastMetricsKey == key) return
+        if (lastMetricsKey != null) {
+            clockBmpCache.clear()
+            cachedDateText = null
+            cachedDateBmp = null
+            cachedBatteryText = null
+            cachedBatteryBmp = null
+            cachedWeatherText = null
+            cachedWeatherBmp = null
+            cachedWeatherIconRes = 0
+            cachedWeatherIconBmp = null
+            cachedBoltBmp = null
+            cachedAgendaText = null
+            cachedAgendaBmp = null
+        }
+        lastMetricsKey = key
+    }
+
     fun build(context: Context, snap: GlanceSnapshot, maxAllocatedHeightDp: Int = 0, maxAllocatedWidthDp: Int = 0): RemoteViews {
+        invalidateIfMetricsChanged(context)
         val views = RemoteViews(context.packageName, R.layout.widget_niagara_glance)
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
@@ -412,6 +448,7 @@ internal object GlanceRenderer {
         }
 
         bindClicks(context, views)
+        bindContentDescriptions(views, snap, showAgenda)
         applyAdaptiveGeometry(views, showAgenda)
         return views
     }
@@ -459,14 +496,47 @@ internal object GlanceRenderer {
         )
     }
 
+    /** Text is drawn as bitmaps, so screen readers need the words spelled out. */
+    private fun bindContentDescriptions(views: RemoteViews, snap: GlanceSnapshot, showAgenda: Boolean) {
+        views.setContentDescription(R.id.glance_clock, snap.time)
+        views.setContentDescription(R.id.glance_date, snap.date)
+        views.setContentDescription(
+            R.id.glance_battery_container,
+            "Battery ${snap.batteryPct}%" + if (snap.isCharging) ", charging" else ""
+        )
+        views.setContentDescription(R.id.glance_weather_container, "Temperature ${snap.weather.temperature}")
+        val agenda = snap.agenda
+        if (showAgenda && agenda != null) {
+            val extra = if (agenda.additionalCount > 0) ", plus ${agenda.additionalCount} more" else ""
+            views.setContentDescription(R.id.glance_agenda, "${agenda.title}, ${agenda.relativeTime}$extra")
+        }
+    }
+
+    /** Clock/weather launch targets, re-resolved at most every [CLICK_TARGET_TTL_MS]. */
+    private fun clickTargets(context: Context): Pair<Intent, Intent> {
+        val now = System.currentTimeMillis()
+        val clock = clockIntentCache
+        val weather = weatherIntentCache
+        if (clock != null && weather != null && now - clickTargetsAt in 0 until CLICK_TARGET_TTL_MS) {
+            return clock to weather
+        }
+        val freshClock = IntentClock(context)
+        val freshWeather = IntentWeather(context)
+        clockIntentCache = freshClock
+        weatherIntentCache = freshWeather
+        clickTargetsAt = now
+        return freshClock to freshWeather
+    }
+
     private fun bindClicks(context: Context, views: RemoteViews) {
+        val (clockIntent, weatherIntent) = clickTargets(context)
         // Clock -> the phone's Clock app. Realme UI / ColorOS Clock
         // (com.coloros.alarmclock) does not handle SHOW_ALARMS, and an implicit
         // AlarmClock PendingIntent is dropped by the launcher. Other widgets
         // work because they fire an explicit MAIN/LAUNCHER component.
         views.setOnClickPendingIntent(
             R.id.glance_clock,
-            activityPendingIntent(context, 1001, IntentClock(context))
+            activityPendingIntent(context, 1001, clockIntent)
         )
 
         // Date / agenda -> Calendar app at the current date. Documented pattern:
@@ -496,7 +566,7 @@ internal object GlanceRenderer {
         // Weather -> OEM weather app via the same explicit-launch path as clock.
         views.setOnClickPendingIntent(
             R.id.glance_weather_container,
-            activityPendingIntent(context, 1004, IntentWeather(context))
+            activityPendingIntent(context, 1004, weatherIntent)
         )
     }
 

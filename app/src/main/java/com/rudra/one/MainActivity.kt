@@ -60,7 +60,8 @@ import com.rudra.one.service.ScreenTimeoutTileService
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.rudra.one.timeout.ScreenTimeoutHelper
+import com.rudra.one.timeout.KeepAwake
+import com.rudra.one.timeout.TimeoutToggleActivity
 import com.rudra.one.widget.NiagaraGlanceService
 import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
 
@@ -83,6 +84,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // Foreground: the best moment to retry an owed restore or re-attach the service.
+        KeepAwake.reconcile(this)
         NiagaraGlanceService.startIfWidgetsExist(this)
         // Re-register the calendar observer (it is skipped while permission is
         // denied) and pull the latest event: returning from the Calendar app
@@ -148,35 +151,18 @@ fun OneAppScreen() {
         )
     }
 
-    var hasWriteSettingsPermission by remember {
-        mutableStateOf(ScreenTimeoutHelper.hasWriteSettingsPermission(context))
-    }
-
-    var isTimeoutActive by remember { mutableStateOf(false) }
-    var currentTimeoutMs by remember { mutableStateOf(ScreenTimeoutHelper.TIMEOUT_30S) }
-    var remainingMs by remember { mutableStateOf(0L) }
+    var keepAwake by remember { mutableStateOf(KeepAwakeUiState.read(context)) }
 
     fun refreshTimeoutState() {
-        hasWriteSettingsPermission = ScreenTimeoutHelper.hasWriteSettingsPermission(context)
-        isTimeoutActive = ScreenTimeoutHelper.isTileActive(context)
-        currentTimeoutMs = ScreenTimeoutHelper.getCurrentTimeout(context)
-        remainingMs = ScreenTimeoutHelper.getRemainingTimeMs(context)
+        keepAwake = KeepAwakeUiState.read(context)
     }
 
-    // Initial sync (runs once per composition entry). Poll loop skips recompose when
-    // visible state is unchanged: only refresh when the active flag or the
-    // remaining minute-bucket changed, so idle UI does not recompose every 5s.
+    // Cheap poll so the card flips when the tile/notification/expiry changes the session.
     LaunchedEffect(Unit) {
-        refreshTimeoutState()
         while (true) {
             delay(5_000)
-            val nowActive = ScreenTimeoutHelper.isTileActive(context)
-            val nowBucket = ScreenTimeoutHelper.getRemainingTimeMs(context) / 60_000L
-            val prevBucket = remainingMs / 60_000L
-            if (nowActive != isTimeoutActive || nowBucket != prevBucket) {
-                refreshTimeoutState()
-            }
-            // Else idle and unchanged: skip recompose entirely.
+            val now = KeepAwakeUiState.read(context)
+            if (now != keepAwake) keepAwake = now
         }
     }
 
@@ -198,10 +184,15 @@ fun OneAppScreen() {
                     NiagaraGlanceWidgetReceiver.refreshCalendar(context)
                 }
                 hasCalendarPermission = calendarGranted
-                hasLocationPermission = ContextCompat.checkSelfPermission(
+                val locationGranted = ContextCompat.checkSelfPermission(
                     context,
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 ) == PackageManager.PERMISSION_GRANTED
+                // Granted via Settings: fetch now instead of waiting out the failure back-off.
+                if (locationGranted && !hasLocationPermission) {
+                    NiagaraGlanceWidgetReceiver.refreshWeatherNow(context)
+                }
+                hasLocationPermission = locationGranted
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                     val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
                     isBatteryOptimizedIgnored =
@@ -221,7 +212,6 @@ fun OneAppScreen() {
                 } else {
                     true
                 }
-                hasWriteSettingsPermission = ScreenTimeoutHelper.hasWriteSettingsPermission(context)
                 refreshTimeoutState()
             }
         }
@@ -253,8 +243,9 @@ fun OneAppScreen() {
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasLocationPermission = isGranted
-        // Location unlocks local weather: push it to the widget immediately.
-        NiagaraGlanceWidgetReceiver.updateAllWidgets(context)
+        // Location unlocks local weather: fetch now, bypassing the failure back-off
+        // left by the earlier no-location attempt.
+        NiagaraGlanceWidgetReceiver.refreshWeatherNow(context)
     }
 
     Surface(
@@ -287,118 +278,23 @@ fun OneAppScreen() {
                 modifier = Modifier.padding(top = 4.dp, bottom = 28.dp)
             )
 
-            // Screen Timeout control: the actual toggle (previously the feature was only
-            // reachable via a manually-added QS tile, so it looked dead out-of-box).
-            @Suppress("DEPRECATION")
-            ScreenTimeoutControlCard(
-                isActive = isTimeoutActive,
-                currentTimeoutMs = currentTimeoutMs,
-                remainingMs = remainingMs,
-                hasPermission = hasWriteSettingsPermission,
+            KeepAwakeCard(
+                state = keepAwake,
                 onToggleClick = {
-                    if (ScreenTimeoutHelper.isTileActive(context)) {
-                        val restored = ScreenTimeoutHelper.deactivate(context)
-                        Toast.makeText(
-                            context,
-                            context.getString(
-                                R.string.screen_timeout_set_toast,
-                                ScreenTimeoutHelper.formatTimeoutVerbose(restored)
-                            ),
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    } else {
-                        if (!ScreenTimeoutHelper.hasWriteSettingsPermission(context)) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.permission_write_settings_toast),
-                                Toast.LENGTH_LONG
-                            ).show()
-                            ScreenTimeoutHelper.openWriteSettings(context)
-                        } else {
-                            val applied = ScreenTimeoutHelper.activate(context, manageService = true)
-                            if (applied == null) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.screen_timeout_failed_toast),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            } else {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(
-                                        R.string.screen_timeout_set_toast,
-                                        ScreenTimeoutHelper.formatTimeoutVerbose(ScreenTimeoutHelper.TIMEOUT_30M)
-                                    ),
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    }
+                    // MainActivity is resumed here, so the FGS start and Settings write are allowed.
+                    Toast.makeText(context, TimeoutToggleActivity.toggle(context), Toast.LENGTH_LONG).show()
                     refreshTimeoutState()
                 },
-                onAddTileClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                        try {
-                            val sbm = context.getSystemService(StatusBarManager::class.java)
-                            if (sbm == null) {
-                                Toast.makeText(
-                                    context,
-                                    context.getString(R.string.screen_timeout_tile_manual),
-                                    Toast.LENGTH_LONG
-                                ).show()
-                            } else {
-                                sbm.requestAddTileService(
-                                    ComponentName(context, ScreenTimeoutTileService::class.java),
-                                    context.getString(R.string.tile_screen_timeout_label),
-                                    Icon.createWithResource(
-                                        context,
-                                        R.drawable.ic_screen_timeout
-                                    ),
-                                    ContextCompat.getMainExecutor(context)
-                                ) { result ->
-                                    val msg = when (result) {
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
-                                            context.getString(R.string.screen_timeout_tile_added)
-                                        StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
-                                            context.getString(R.string.screen_timeout_tile_exists)
-                                        else ->
-                                            context.getString(R.string.screen_timeout_tile_denied)
-                                    }
-                                    Toast.makeText(context, msg, Toast.LENGTH_LONG).show()
-                                }
-                            }
-                        } catch (_: Exception) {
-                            Toast.makeText(
-                                context,
-                                context.getString(R.string.screen_timeout_tile_manual),
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
-                    } else {
-                        Toast.makeText(
-                            context,
-                            context.getString(R.string.screen_timeout_tile_manual),
-                            Toast.LENGTH_LONG
-                        ).show()
+                onRestoreClick = {
+                    KeepAwake.reconcile(context)
+                    refreshTimeoutState()
+                    if (keepAwake.restorePendingMs != null && !keepAwake.canWriteSettings) {
+                        KeepAwake.openWriteSettings(context)
                     }
-                }
-            )
-
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // TODO(i18n): extract hardcoded PermissionCard titles/descriptions to
-            // strings.xml. Kept inline for now to avoid breaking UI.
-            // Screen Timeout Quick Settings Tile Permission Card
-            PermissionCard(
-                title = "Screen Timeout Quick Tile",
-                description = "Optional. Lets Auto screen off match the 30-minute keep-awake session. The tile works without it.",
-                isGranted = hasWriteSettingsPermission,
-                onGrantClick = {
-                    val opened = ScreenTimeoutHelper.openWriteSettings(context)
-                    if (!opened) {
-                        Toast.makeText(context, "Unable to open system settings", Toast.LENGTH_SHORT).show()
-                    }
-                }
+                },
+                onOverlayClick = { KeepAwake.openOverlaySettings(context) },
+                onWriteSettingsClick = { KeepAwake.openWriteSettings(context) },
+                onAddTileClick = { requestAddTile(context) }
             )
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -508,23 +404,71 @@ fun OneAppScreen() {
     }
 }
 
+/** Snapshot of everything the keep-awake card shows; data class so polling can diff it. */
+data class KeepAwakeUiState(
+    val active: Boolean,
+    val endTime: String,
+    val systemTimeoutMs: Int?,
+    val restorePendingMs: Int?,
+    val canDrawOverlays: Boolean,
+    val canWriteSettings: Boolean,
+) {
+    companion object {
+        fun read(context: Context): KeepAwakeUiState {
+            val active = KeepAwake.isActive(context)
+            val engine = KeepAwake.engine(context)
+            return KeepAwakeUiState(
+                active = active,
+                endTime = if (active) KeepAwake.formatEndTime(context) else "",
+                systemTimeoutMs = KeepAwake.systemTimeout(context),
+                restorePendingMs = if (!active && engine.restoreOwed()) engine.originalTimeout() else null,
+                canDrawOverlays = KeepAwake.canDrawOverlays(context),
+                canWriteSettings = KeepAwake.canWriteSettings(context),
+            )
+        }
+    }
+}
+
+private fun requestAddTile(context: Context) {
+    fun manual() = Toast.makeText(context, context.getString(R.string.keep_awake_tile_manual), Toast.LENGTH_LONG).show()
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return manual()
+    try {
+        val sbm = context.getSystemService(StatusBarManager::class.java) ?: return manual()
+        sbm.requestAddTileService(
+            ComponentName(context, ScreenTimeoutTileService::class.java),
+            context.getString(R.string.tile_screen_timeout_label),
+            Icon.createWithResource(context, R.drawable.ic_screen_timeout),
+            ContextCompat.getMainExecutor(context)
+        ) { result ->
+            when (result) {
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ADDED ->
+                    Toast.makeText(context, context.getString(R.string.keep_awake_tile_added), Toast.LENGTH_SHORT).show()
+                StatusBarManager.TILE_ADD_REQUEST_RESULT_TILE_ALREADY_ADDED ->
+                    Toast.makeText(context, context.getString(R.string.keep_awake_tile_exists), Toast.LENGTH_SHORT).show()
+                else -> manual()
+            }
+        }
+    } catch (_: Exception) {
+        manual()
+    }
+}
+
 @Composable
-fun ScreenTimeoutControlCard(
-    isActive: Boolean,
-    currentTimeoutMs: Int,
-    remainingMs: Long,
-    hasPermission: Boolean,
+fun KeepAwakeCard(
+    state: KeepAwakeUiState,
     onToggleClick: () -> Unit,
+    onRestoreClick: () -> Unit,
+    onOverlayClick: () -> Unit,
+    onWriteSettingsClick: () -> Unit,
     onAddTileClick: () -> Unit
 ) {
     val context = LocalContext.current
-    val statusText = if (isActive) {
-        val mins = ((remainingMs + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
-        context.getString(R.string.screen_timeout_status_active, "$mins min")
+    val statusText = if (state.active) {
+        context.getString(R.string.keep_awake_status_active, state.endTime)
     } else {
         context.getString(
-            R.string.screen_timeout_status_inactive,
-            ScreenTimeoutHelper.formatTimeoutVerbose(currentTimeoutMs)
+            R.string.keep_awake_status_inactive,
+            state.systemTimeoutMs?.let { KeepAwake.formatTimeoutVerbose(it) } ?: "unknown"
         )
     }
     Card(
@@ -539,7 +483,7 @@ fun ScreenTimeoutControlCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = context.getString(R.string.screen_timeout_control_title),
+                    text = context.getString(R.string.keep_awake_card_title),
                     fontWeight = FontWeight.SemiBold,
                     fontFamily = WorkSans,
                     color = Color.White,
@@ -549,9 +493,9 @@ fun ScreenTimeoutControlCard(
                         .padding(end = 12.dp)
                 )
                 Text(
-                    text = if (isActive) "Active" else "Off",
+                    text = if (state.active) "Active" else "Off",
                     fontSize = 13.sp,
-                    color = if (isActive) Color(0xFF4CAF50) else Color(0xFFFF9800),
+                    color = if (state.active) Color(0xFF4CAF50) else Color(0xFF9E9E9E),
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     softWrap = false,
@@ -560,23 +504,31 @@ fun ScreenTimeoutControlCard(
             }
 
             Spacer(modifier = Modifier.height(6.dp))
-
-            Text(
-                text = statusText,
-                fontSize = 13.sp,
-                color = Color.White
-            )
-
+            Text(text = statusText, fontSize = 13.sp, color = Color.White)
             Spacer(modifier = Modifier.height(4.dp))
-
             Text(
-                text = context.getString(R.string.screen_timeout_control_desc),
+                text = context.getString(R.string.keep_awake_card_desc),
                 fontSize = 13.sp,
                 color = Color(0xFF9E9E9E)
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            state.restorePendingMs?.let { original ->
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = context.getString(R.string.keep_awake_restore_pending, KeepAwake.formatTimeoutVerbose(original)),
+                    fontSize = 12.sp,
+                    color = Color(0xFFFF9800)
+                )
+                OutlinedButton(
+                    onClick = onRestoreClick,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.padding(top = 6.dp)
+                ) {
+                    Text(text = context.getString(R.string.keep_awake_btn_restore), color = Color.White)
+                }
+            }
 
+            Spacer(modifier = Modifier.height(14.dp))
             Button(
                 onClick = onToggleClick,
                 colors = ButtonDefaults.buttonColors(containerColor = Color.White),
@@ -584,42 +536,66 @@ fun ScreenTimeoutControlCard(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = if (isActive) {
-                        context.getString(R.string.screen_timeout_btn_stop)
-                    } else {
-                        context.getString(R.string.screen_timeout_btn_start)
-                    },
+                    text = context.getString(if (state.active) R.string.keep_awake_btn_stop else R.string.keep_awake_btn_start),
                     color = Color.Black,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false
                 )
             }
-
             Spacer(modifier = Modifier.height(10.dp))
-
             OutlinedButton(
                 onClick = onAddTileClick,
                 shape = RoundedCornerShape(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Text(
-                    text = context.getString(R.string.screen_timeout_btn_add_tile),
+                    text = context.getString(R.string.keep_awake_btn_add_tile),
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
-                    textAlign = TextAlign.Center,
                     maxLines = 1,
                     softWrap = false
                 )
             }
 
-            if (!hasPermission) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(
-                    text = context.getString(R.string.screen_timeout_need_permission),
-                    fontSize = 12.sp,
-                    color = Color(0xFFFF9800)
-                )
+            KeepAwakePermissionRow(
+                title = context.getString(R.string.keep_awake_overlay_title),
+                description = context.getString(R.string.keep_awake_overlay_desc),
+                granted = state.canDrawOverlays,
+                onGrant = onOverlayClick
+            )
+            KeepAwakePermissionRow(
+                title = context.getString(R.string.keep_awake_write_title),
+                description = context.getString(R.string.keep_awake_write_desc),
+                granted = state.canWriteSettings,
+                onGrant = onWriteSettingsClick
+            )
+        }
+    }
+}
+
+@Composable
+private fun KeepAwakePermissionRow(
+    title: String,
+    description: String,
+    granted: Boolean,
+    onGrant: () -> Unit
+) {
+    Spacer(modifier = Modifier.height(16.dp))
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+            Text(text = title, fontSize = 14.sp, color = Color.White, fontWeight = FontWeight.Medium)
+            Text(text = description, fontSize = 12.sp, color = Color(0xFF9E9E9E))
+        }
+        if (granted) {
+            Text(text = "Granted", fontSize = 13.sp, color = Color(0xFF4CAF50), fontWeight = FontWeight.Medium)
+        } else {
+            OutlinedButton(onClick = onGrant, shape = RoundedCornerShape(8.dp)) {
+                Text(text = "Allow", color = Color.White)
             }
         }
     }
