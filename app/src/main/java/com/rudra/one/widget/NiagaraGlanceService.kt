@@ -18,6 +18,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.CalendarContract
 import android.util.Log
 import androidx.core.app.NotificationCompat
@@ -44,6 +45,8 @@ import kotlinx.coroutines.launch
 class NiagaraGlanceService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var foregroundStarted: Boolean = false
     private var tickerJob: Job? = null
     private var internalReceiver: BroadcastReceiver? = null
     private var calendarObserver: ContentObserver? = null
@@ -55,7 +58,6 @@ class NiagaraGlanceService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        isRunning = true
         Log.i(TAG, "onCreate; starting live sync")
         GlanceRenderer.preloadFonts(this)
         val pm = getSystemService(android.os.PowerManager::class.java)
@@ -63,6 +65,12 @@ class NiagaraGlanceService : Service() {
             setReferenceCounted(false)
         }
         startForegroundWithNotification()
+        if (!foregroundStarted) {
+            isRunning = false
+            return
+        }
+        activeInstance = this
+        isRunning = true
         // This service's receiver now handles battery/screen/time events; drop the
         // app-level fallback monitor so each event is processed once, not twice.
         NiagaraGlanceWidgetReceiver.releaseMonitorForService(this)
@@ -72,6 +80,11 @@ class NiagaraGlanceService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (!foregroundStarted) {
+            Log.w(TAG, "startForeground did not succeed; stopping")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val ids = widgetIds(this)
         if (ids.isEmpty()) {
             Log.i(TAG, "No widgets; stopping")
@@ -90,6 +103,7 @@ class NiagaraGlanceService : Service() {
         super.onDestroy()
         Log.i(TAG, "onDestroy; unregistering receivers, releasing WakeLock")
         isRunning = false
+        if (activeInstance === this) activeInstance = null
         tickerJob?.cancel()
         serviceScope.cancel()
         unregisterInternalReceiver()
@@ -123,7 +137,7 @@ class NiagaraGlanceService : Service() {
         )
 
         val notification: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_launcher)
+            .setSmallIcon(R.drawable.ic_glance_notif)
             .setContentTitle(getString(R.string.widget_name))
             .setContentText("Live widget synchronization active")
             .setOngoing(true)
@@ -147,7 +161,9 @@ class NiagaraGlanceService : Service() {
                 notification,
                 fgsType
             )
+            foregroundStarted = true
         } catch (e: Exception) {
+            foregroundStarted = false
             Log.w(TAG, "startForeground denied; stopping to avoid background linger", e)
             stopSelf()
         }
@@ -302,29 +318,38 @@ class NiagaraGlanceService : Service() {
         }
     }
 
+    private fun ensureCalendarObserver() {
+        val action = {
+            if (isRunning && activeInstance === this) {
+                registerCalendarObserver()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) action() else mainHandler.post(action)
+    }
+
     private fun registerCalendarObserver() {
         if (calendarObserver != null) return
         if (!CalendarHelper.hasPermission(this)) {
             return
         }
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val observer = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean, uri: Uri?) {
                 super.onChange(selfChange, uri)
                 // Calendar sync bursts fire many onChange calls: refresh on the
                 // leading edge, then at most one trailing refresh per 1s window.
                 // Without the trailing edge, a delete landing inside a burst was
                 // silently dropped and the stale event lingered for minutes.
-                val now = System.currentTimeMillis()
+                val now = SystemClock.elapsedRealtime()
                 val elapsed = now - lastCalendarRefreshMs
-                if (elapsed < 1000L) {
+                if (lastCalendarRefreshMs != 0L && elapsed in 0 until 1000L) {
                     if (calendarTrailingRefresh == null) {
                         val trailing = Runnable {
                             calendarTrailingRefresh = null
-                            lastCalendarRefreshMs = System.currentTimeMillis()
+                            lastCalendarRefreshMs = SystemClock.elapsedRealtime()
                             NiagaraGlanceWidgetReceiver.refreshCalendar(this@NiagaraGlanceService)
                         }
                         calendarTrailingRefresh = trailing
-                        Handler(Looper.getMainLooper()).postDelayed(trailing, 1000L - elapsed)
+                        mainHandler.postDelayed(trailing, 1000L - elapsed)
                     }
                     return
                 }
@@ -365,7 +390,7 @@ class NiagaraGlanceService : Service() {
             calendarObserver = null
         }
         try {
-            calendarTrailingRefresh?.let { Handler(Looper.getMainLooper()).removeCallbacks(it) }
+            calendarTrailingRefresh?.let { mainHandler.removeCallbacks(it) }
         } catch (e: Exception) {
             Log.w(TAG, "Failed to remove calendar trailing refresh", e)
         } finally {
@@ -379,12 +404,17 @@ class NiagaraGlanceService : Service() {
         private const val NOTIFICATION_ID = 8801
 
         @Volatile var isRunning: Boolean = false
+        @Volatile private var activeInstance: NiagaraGlanceService? = null
 
         fun startIfWidgetsExist(context: Context) {
             val app = context.applicationContext
             val ids = widgetIds(app)
             if (ids.isEmpty()) {
                 stop(app)
+                return
+            }
+            if (isRunning) {
+                activeInstance?.ensureCalendarObserver()
                 return
             }
             val intent = Intent(app, NiagaraGlanceService::class.java)

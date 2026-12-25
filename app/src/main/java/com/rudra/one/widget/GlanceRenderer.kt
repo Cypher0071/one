@@ -119,6 +119,7 @@ internal object GlanceRenderer {
     @Volatile private var clockIntentCache: Intent? = null
     @Volatile private var weatherIntentCache: Intent? = null
     @Volatile private var clickTargetsAt: Long = 0L
+    private val cacheLock = Any()
     private val clockBmpCache = java.util.concurrent.ConcurrentHashMap<Pair<String, Float>, Bitmap>()
 
     fun resolveClockSp(allocatedHeightDp: Int, hasAgenda: Boolean): Float {
@@ -249,30 +250,35 @@ internal object GlanceRenderer {
         else ellipsizeToWidth(full, maxWidthPx, measure)
     }
 
+    /** Whether the weather icon ImageView should be shown (avoids a blank gap for WeatherInfo.UNKNOWN). */
+    fun shouldShowWeatherIcon(iconRes: Int): Boolean = iconRes != 0
+
     fun preRenderNextMinute(context: Context, nextMs: Long, targetSp: Float = lastClockSp) {
-        invalidateIfMetricsChanged(context)
         val roundedMs = ((nextMs + 500L) / 1000L) * 1000L
         val now = Date(roundedMs)
         val timePattern = if (DateFormat.is24HourFormat(context)) "H:mm" else "h:mm"
         val timeStr = SimpleDateFormat(timePattern, Locale.getDefault()).format(now)
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
-        val key = Pair(timeStr, targetSp)
-        if (!clockBmpCache.containsKey(key)) {
-            val bmp = cropClockInk(renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING))
-            clockBmpCache[key] = bmp
-        }
-        if (targetSp != CLOCK_SP) {
-            val key50 = Pair(timeStr, CLOCK_SP)
-            if (!clockBmpCache.containsKey(key50)) {
-                val bmp = cropClockInk(renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING))
-                clockBmpCache[key50] = bmp
+        synchronized(cacheLock) {
+            invalidateIfMetricsChanged(context)
+            val key = Pair(timeStr, targetSp)
+            if (!clockBmpCache.containsKey(key)) {
+                val bmp = cropClockInk(renderText(context, timeStr, targetSp, clockTf, CLOCK_TRACKING))
+                clockBmpCache[key] = bmp
             }
-        }
-        if (clockBmpCache.size > 8) {
-            val iterator = clockBmpCache.keys.iterator()
-            while (iterator.hasNext()) {
-                val (t, _) = iterator.next()
-                if (t != timeStr) iterator.remove()
+            if (targetSp != CLOCK_SP) {
+                val key50 = Pair(timeStr, CLOCK_SP)
+                if (!clockBmpCache.containsKey(key50)) {
+                    val bmp = cropClockInk(renderText(context, timeStr, CLOCK_SP, clockTf, CLOCK_TRACKING))
+                    clockBmpCache[key50] = bmp
+                }
+            }
+            if (clockBmpCache.size > 8) {
+                val iterator = clockBmpCache.keys.iterator()
+                while (iterator.hasNext()) {
+                    val (t, _) = iterator.next()
+                    if (t != timeStr) iterator.remove()
+                }
             }
         }
     }
@@ -306,28 +312,29 @@ internal object GlanceRenderer {
      * not keep the old-size text until each string happens to change.
      */
     private fun invalidateIfMetricsChanged(context: Context) {
-        val config = context.resources.configuration
-        val key = context.resources.displayMetrics.density to config.fontScale
-        if (lastMetricsKey == key) return
-        if (lastMetricsKey != null) {
-            clockBmpCache.clear()
-            cachedDateText = null
-            cachedDateBmp = null
-            cachedBatteryText = null
-            cachedBatteryBmp = null
-            cachedWeatherText = null
-            cachedWeatherBmp = null
-            cachedWeatherIconRes = 0
-            cachedWeatherIconBmp = null
-            cachedBoltBmp = null
-            cachedAgendaText = null
-            cachedAgendaBmp = null
+        synchronized(cacheLock) {
+            val config = context.resources.configuration
+            val key = context.resources.displayMetrics.density to config.fontScale
+            if (lastMetricsKey == key) return
+            if (lastMetricsKey != null) {
+                clockBmpCache.clear()
+                cachedDateText = null
+                cachedDateBmp = null
+                cachedBatteryText = null
+                cachedBatteryBmp = null
+                cachedWeatherText = null
+                cachedWeatherBmp = null
+                cachedWeatherIconRes = 0
+                cachedWeatherIconBmp = null
+                cachedBoltBmp = null
+                cachedAgendaText = null
+                cachedAgendaBmp = null
+            }
+            lastMetricsKey = key
         }
-        lastMetricsKey = key
     }
 
     fun build(context: Context, snap: GlanceSnapshot, maxAllocatedHeightDp: Int = 0, maxAllocatedWidthDp: Int = 0): RemoteViews {
-        invalidateIfMetricsChanged(context)
         val views = RemoteViews(context.packageName, R.layout.widget_niagara_glance)
         val clockTf = face(context, R.font.josefin_sans_light, { clockFace }) { clockFace = it }
         val rowTf = face(context, R.font.josefin_sans_medium, { rowFace }) { rowFace = it }
@@ -336,114 +343,152 @@ internal object GlanceRenderer {
         val showAgenda = agenda != null && agenda.title.isNotEmpty() && agenda.relativeTime.isNotEmpty()
 
         val targetClockSp = resolveClockSp(maxAllocatedHeightDp, showAgenda)
-        lastClockSp = targetClockSp
         val rowSp = resolveRowSp(showAgenda)
 
-        // Row bitmaps are cached per text; a size step (agenda in/out) invalidates them once.
-        if (lastHadAgendaRow != null && lastHadAgendaRow != showAgenda) {
-            cachedDateText = null
-            cachedDateBmp = null
-            cachedBatteryText = null
-            cachedBatteryBmp = null
-            cachedWeatherText = null
-            cachedWeatherBmp = null
-            cachedAgendaText = null
-            cachedAgendaBmp = null
-        }
-        lastHadAgendaRow = showAgenda
+        val clockBmp: Bitmap
+        val dateBmp: Bitmap
+        val batteryBmp: Bitmap
+        val tempBmp: Bitmap
+        val iconBmp: Bitmap?
+        val boltBmp: Bitmap?
+        val agendaBmp: Bitmap?
 
-        val clockKey = Pair(snap.time, targetClockSp)
-        val clockBmp = clockBmpCache[clockKey] ?: run {
-            val bmp = cropClockInk(renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING))
-            clockBmpCache[clockKey] = bmp
-            bmp
+        synchronized(cacheLock) {
+            invalidateIfMetricsChanged(context)
+            lastClockSp = targetClockSp
+
+            // Row bitmaps are cached per text; a size step (agenda in/out) invalidates them once.
+            if (lastHadAgendaRow != null && lastHadAgendaRow != showAgenda) {
+                cachedDateText = null
+                cachedDateBmp = null
+                cachedBatteryText = null
+                cachedBatteryBmp = null
+                cachedWeatherText = null
+                cachedWeatherBmp = null
+                cachedAgendaText = null
+                cachedAgendaBmp = null
+            }
+            lastHadAgendaRow = showAgenda
+
+            val clockKey = Pair(snap.time, targetClockSp)
+            clockBmp = clockBmpCache[clockKey] ?: run {
+                val bmp = cropClockInk(renderText(context, snap.time, targetClockSp, clockTf, CLOCK_TRACKING))
+                clockBmpCache[clockKey] = bmp
+                bmp
+            }
+
+            val existingDateBmp = cachedDateBmp
+            dateBmp = if (cachedDateText == snap.date && existingDateBmp != null) {
+                existingDateBmp
+            } else {
+                val bmp = cropLeadingColumns(renderText(context, snap.date, rowSp, rowTf))
+                cachedDateText = snap.date
+                cachedDateBmp = bmp
+                bmp
+            }
+
+            val batteryText = "${snap.batteryPct}%"
+            val existingBatteryBmp = cachedBatteryBmp
+            batteryBmp = if (cachedBatteryText == batteryText && existingBatteryBmp != null) {
+                existingBatteryBmp
+            } else {
+                val bmp = cropLeadingColumns(renderText(context, batteryText, rowSp, rowTf))
+                cachedBatteryText = batteryText
+                cachedBatteryBmp = bmp
+                bmp
+            }
+
+            val tempText = snap.weather.temperature
+            val existingWeatherBmp = cachedWeatherBmp
+            tempBmp = if (cachedWeatherText == tempText && existingWeatherBmp != null) {
+                existingWeatherBmp
+            } else {
+                val bmp = cropLeadingColumns(renderText(context, tempText, rowSp, rowTf))
+                cachedWeatherText = tempText
+                cachedWeatherBmp = bmp
+                bmp
+            }
+
+            val iconRes = snap.weather.iconRes
+            iconBmp = if (shouldShowWeatherIcon(iconRes)) {
+                val existingIconBmp = cachedWeatherIconBmp
+                if (cachedWeatherIconRes == iconRes && existingIconBmp != null) {
+                    existingIconBmp
+                } else {
+                    val bmp = drawableBitmap(context, iconRes, ICON_DP, ICON_DP)
+                    cachedWeatherIconRes = iconRes
+                    cachedWeatherIconBmp = bmp
+                    bmp
+                }
+            } else {
+                null
+            }
+
+            boltBmp = if (snap.isCharging) {
+                cachedBoltBmp ?: drawableBitmap(context, R.drawable.ic_glance_charging, BOLT_W_DP, BOLT_H_DP).also {
+                    cachedBoltBmp = it
+                }
+            } else {
+                null
+            }
+
+            agendaBmp = if (showAgenda) {
+                val extra = if (agenda.additionalCount > 0) " +${agenda.additionalCount}" else ""
+                val suffix = " · ${agenda.relativeTime}$extra"
+                // Cap the title so title + suffix fits the widget width; the
+                // suffix (event time) is never clipped. Measured with the exact
+                // row paint so the budget is pixel-exact with the bitmap below.
+                val density = context.resources.displayMetrics.density
+                val screenWidthDp = context.resources.displayMetrics.widthPixels / density
+                val widgetWidthDp = resolveAgendaWidgetWidthDp(maxAllocatedWidthDp, screenWidthDp)
+                val maxAgendaPx =
+                    (widgetWidthDp - WIDGET_PADDING_START_DP - WIDGET_PADDING_END_DP - AGENDA_WIDTH_SAFETY_DP) * density
+                val rowPx = TypedValue.applyDimension(
+                    TypedValue.COMPLEX_UNIT_SP,
+                    rowSp,
+                    context.resources.displayMetrics
+                )
+                val rowPaint = newTextPaint(rowPx, rowTf)
+                val agendaText = ellipsizeAgendaText(agenda.title, suffix, maxAgendaPx) { rowPaint.measureText(it) }
+                val existingAgendaBmp = cachedAgendaBmp
+                if (cachedAgendaText == agendaText && existingAgendaBmp != null) {
+                    existingAgendaBmp
+                } else {
+                    val bmp = cropLeadingColumns(renderText(context, agendaText, rowSp, rowTf))
+                    cachedAgendaText = agendaText
+                    cachedAgendaBmp = bmp
+                    bmp
+                }
+            } else {
+                cachedAgendaText = null
+                cachedAgendaBmp = null
+                null
+            }
         }
+
         views.setImageViewBitmap(R.id.glance_clock, clockBmp)
-
-        val dateBmp = if (cachedDateText == snap.date && cachedDateBmp != null) {
-            cachedDateBmp!!
-        } else {
-            val bmp = cropLeadingColumns(renderText(context, snap.date, rowSp, rowTf))
-            cachedDateText = snap.date
-            cachedDateBmp = bmp
-            bmp
-        }
         views.setImageViewBitmap(R.id.glance_date, dateBmp)
-
-        val batteryText = "${snap.batteryPct}%"
-        val batteryBmp = if (cachedBatteryText == batteryText && cachedBatteryBmp != null) {
-            cachedBatteryBmp!!
-        } else {
-            val bmp = cropLeadingColumns(renderText(context, batteryText, rowSp, rowTf))
-            cachedBatteryText = batteryText
-            cachedBatteryBmp = bmp
-            bmp
-        }
         views.setImageViewBitmap(R.id.glance_battery_pct, batteryBmp)
-
-        val tempText = snap.weather.temperature
-        val tempBmp = if (cachedWeatherText == tempText && cachedWeatherBmp != null) {
-            cachedWeatherBmp!!
-        } else {
-            val bmp = cropLeadingColumns(renderText(context, tempText, rowSp, rowTf))
-            cachedWeatherText = tempText
-            cachedWeatherBmp = bmp
-            bmp
-        }
         views.setImageViewBitmap(R.id.glance_weather_temp, tempBmp)
 
-        val iconRes = snap.weather.iconRes
-        val iconBmp = if (cachedWeatherIconRes == iconRes && cachedWeatherIconBmp != null) {
-            cachedWeatherIconBmp!!
+        if (iconBmp != null) {
+            views.setImageViewBitmap(R.id.glance_weather_icon, iconBmp)
+            views.setViewVisibility(R.id.glance_weather_icon, View.VISIBLE)
         } else {
-            val bmp = drawableBitmap(context, iconRes, ICON_DP, ICON_DP)
-            cachedWeatherIconRes = iconRes
-            cachedWeatherIconBmp = bmp
-            bmp
+            views.setViewVisibility(R.id.glance_weather_icon, View.GONE)
         }
-        views.setImageViewBitmap(R.id.glance_weather_icon, iconBmp)
 
-        if (snap.isCharging) {
-            val boltBmp = cachedBoltBmp ?: drawableBitmap(context, R.drawable.ic_glance_charging, BOLT_W_DP, BOLT_H_DP).also {
-                cachedBoltBmp = it
-            }
+        if (boltBmp != null) {
             views.setImageViewBitmap(R.id.glance_battery_bolt, boltBmp)
             views.setViewVisibility(R.id.glance_battery_bolt, View.VISIBLE)
         } else {
             views.setViewVisibility(R.id.glance_battery_bolt, View.GONE)
         }
 
-        if (showAgenda) {
-            val extra = if (agenda!!.additionalCount > 0) " +${agenda.additionalCount}" else ""
-            val suffix = " · ${agenda.relativeTime}$extra"
-            // Cap the title so title + suffix fits the widget width; the
-            // suffix (event time) is never clipped. Measured with the exact
-            // row paint so the budget is pixel-exact with the bitmap below.
-            val density = context.resources.displayMetrics.density
-            val screenWidthDp = context.resources.displayMetrics.widthPixels / density
-            val widgetWidthDp = resolveAgendaWidgetWidthDp(maxAllocatedWidthDp, screenWidthDp)
-            val maxAgendaPx =
-                (widgetWidthDp - WIDGET_PADDING_START_DP - WIDGET_PADDING_END_DP - AGENDA_WIDTH_SAFETY_DP) * density
-            val rowPx = TypedValue.applyDimension(
-                TypedValue.COMPLEX_UNIT_SP,
-                rowSp,
-                context.resources.displayMetrics
-            )
-            val rowPaint = newTextPaint(rowPx, rowTf)
-            val agendaText = ellipsizeAgendaText(agenda.title, suffix, maxAgendaPx) { rowPaint.measureText(it) }
-            val agendaBmp = if (cachedAgendaText == agendaText && cachedAgendaBmp != null) {
-                cachedAgendaBmp!!
-            } else {
-                val bmp = cropLeadingColumns(renderText(context, agendaText, rowSp, rowTf))
-                cachedAgendaText = agendaText
-                cachedAgendaBmp = bmp
-                bmp
-            }
+        if (agendaBmp != null) {
             views.setImageViewBitmap(R.id.glance_agenda, agendaBmp)
             views.setViewVisibility(R.id.glance_agenda, View.VISIBLE)
         } else {
-            cachedAgendaText = null
-            cachedAgendaBmp = null
             views.setViewVisibility(R.id.glance_agenda, View.GONE)
         }
 
@@ -515,16 +560,26 @@ internal object GlanceRenderer {
     /** Clock/weather launch targets, re-resolved at most every [CLICK_TARGET_TTL_MS]. */
     private fun clickTargets(context: Context): Pair<Intent, Intent> {
         val now = System.currentTimeMillis()
-        val clock = clockIntentCache
-        val weather = weatherIntentCache
-        if (clock != null && weather != null && now - clickTargetsAt in 0 until CLICK_TARGET_TTL_MS) {
-            return clock to weather
+        synchronized(cacheLock) {
+            val clock = clockIntentCache
+            val weather = weatherIntentCache
+            if (clock != null && weather != null && now - clickTargetsAt in 0 until CLICK_TARGET_TTL_MS) {
+                return clock to weather
+            }
         }
         val freshClock = IntentClock(context)
         val freshWeather = IntentWeather(context)
-        clockIntentCache = freshClock
-        weatherIntentCache = freshWeather
-        clickTargetsAt = now
+        synchronized(cacheLock) {
+            val clock = clockIntentCache
+            val weather = weatherIntentCache
+            val storedAt = System.currentTimeMillis()
+            if (clock != null && weather != null && storedAt - clickTargetsAt in 0 until CLICK_TARGET_TTL_MS) {
+                return clock to weather
+            }
+            clockIntentCache = freshClock
+            weatherIntentCache = freshWeather
+            clickTargetsAt = storedAt
+        }
         return freshClock to freshWeather
     }
 
@@ -744,11 +799,21 @@ internal object GlanceRenderer {
 
     fun preloadFonts(context: Context) {
         val app = context.applicationContext
-        if (clockFace == null) {
-            loadFont(app, R.font.josefin_sans_light)?.let { clockFace = it }
+        val needsClock = synchronized(cacheLock) { clockFace == null }
+        if (needsClock) {
+            loadFont(app, R.font.josefin_sans_light)?.let { loaded ->
+                synchronized(cacheLock) {
+                    if (clockFace == null) clockFace = loaded
+                }
+            }
         }
-        if (rowFace == null) {
-            loadFont(app, R.font.josefin_sans_medium)?.let { rowFace = it }
+        val needsRow = synchronized(cacheLock) { rowFace == null }
+        if (needsRow) {
+            loadFont(app, R.font.josefin_sans_medium)?.let { loaded ->
+                synchronized(cacheLock) {
+                    if (rowFace == null) rowFace = loaded
+                }
+            }
         }
     }
 
@@ -766,10 +831,15 @@ internal object GlanceRenderer {
         cached: () -> Typeface?,
         onLoaded: (Typeface) -> Unit
     ): Typeface {
-        cached()?.let { return it }
+        synchronized(cacheLock) {
+            cached()?.let { return it }
+        }
         val loaded = loadFont(context, id)
         if (loaded != null) {
-            onLoaded(loaded)
+            synchronized(cacheLock) {
+                cached()?.let { return it }
+                onLoaded(loaded)
+            }
             return loaded
         }
         // Do NOT cache fallback Typeface.SANS_SERIF so future renders retry loading the custom font

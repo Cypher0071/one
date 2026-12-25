@@ -52,6 +52,7 @@ class KeepAwakeEngine(
         val restoreOwed: Boolean = false,
         val originalTimeout: Int = 0,
         val reasserts: Int = 0,
+        val lastReassertElapsed: Long = 0L,
     )
 
     data class StartResult(
@@ -91,11 +92,11 @@ class KeepAwakeEngine(
 
     /** Starts (or restarts with a fresh 30 minutes) a session. Never fails. */
     @Synchronized
-    fun start(): StartResult {
+    fun start(overlayActive: Boolean = false): StartResult {
         var s = store.load()
         var applied = false
 
-        if (settings.canWrite()) {
+        if (!overlayActive && settings.canWrite()) {
             val current = settings.read()
             // A previous restore that failed still owns the real original value; never
             // overwrite it with the 30m we left behind.
@@ -115,6 +116,7 @@ class KeepAwakeEngine(
             endsAtElapsed = clock.elapsed() + durationMs,
             bootCount = clock.bootCount(),
             reasserts = 0,
+            lastReassertElapsed = 0L,
         )
         store.save(s)
         return StartResult(settingApplied = applied, remainingMs = durationMs)
@@ -124,7 +126,7 @@ class KeepAwakeEngine(
     @Synchronized
     fun stop(): RestoreResult {
         val s = store.load()
-        if (s.active) store.save(s.copy(active = false, endsAtElapsed = 0L, reasserts = 0))
+        if (s.active) store.save(s.copy(active = false, endsAtElapsed = 0L, reasserts = 0, lastReassertElapsed = 0L))
         return restore()
     }
 
@@ -162,15 +164,18 @@ class KeepAwakeEngine(
      * choice and is left alone until the session ends.
      */
     @Synchronized
-    fun onSettingChanged(): Boolean {
+    fun onSettingChanged(overlayActive: Boolean = false): Boolean {
+        if (overlayActive) return false
         val s = store.load()
         if (!s.active || isExpired(s) || !s.restoreOwed) return false
         if (s.reasserts >= MAX_REASSERTS || !settings.canWrite()) return false
+        val now = clock.elapsed()
+        if (s.lastReassertElapsed != 0L && now - s.lastReassertElapsed in 0 until MIN_REASSERT_INTERVAL_MS) return false
         val current = settings.read() ?: return false
         if (current == targetTimeoutMs || current != s.originalTimeout) return false
-        store.save(s.copy(reasserts = s.reasserts + 1))
+        store.save(s.copy(reasserts = s.reasserts + 1, lastReassertElapsed = now))
         settings.write(targetTimeoutMs)
-        return true
+        return settings.read() == targetTimeoutMs
     }
 
     private fun restore(): RestoreResult {
@@ -212,6 +217,7 @@ class KeepAwakeEngine(
     companion object {
         const val DEFAULT_DURATION_MS = 30 * 60_000L
         const val DEFAULT_TARGET_TIMEOUT_MS = 30 * 60_000
-        const val MAX_REASSERTS = 3
+        const val MAX_REASSERTS = 20
+        const val MIN_REASSERT_INTERVAL_MS = 1_500L
     }
 }

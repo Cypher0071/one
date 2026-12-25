@@ -60,6 +60,8 @@ object KeepAwake {
 
     fun isActive(context: Context): Boolean = engine(context).isActive()
 
+    fun isServiceRunning(): Boolean = KeepAwakeService.isRunning
+
     fun remainingMs(context: Context): Long = engine(context).remainingMs()
 
     /** Wall-clock end of the current session (display only). */
@@ -76,8 +78,9 @@ object KeepAwake {
      * (setting restored, state cleared) so the app never claims "on" while doing nothing.
      */
     fun start(context: Context): Boolean {
-        val result = engine(context).start()
-        Log.i(TAG, "start: settingApplied=${result.settingApplied} overlay=${canDrawOverlays(context)}")
+        val overlay = canDrawOverlays(context)
+        val result = engine(context).start(overlayActive = overlay)
+        Log.i(TAG, "start: settingApplied=${result.settingApplied} overlay=$overlay")
         scheduleExpiry(context, result.remainingMs)
         val started = startService(context)
         if (!started && !result.settingApplied) {
@@ -121,7 +124,9 @@ object KeepAwake {
                 updateRestoreNotice(context)
             }
             KeepAwakeEngine.Reconciled.ACTIVE -> {
-                if (!KeepAwakeService.isRunning) {
+                if (KeepAwakeService.isRunning) {
+                    KeepAwakeService.refreshHolds()
+                } else {
                     // Allowed when visible / overlay granted / exempt broadcast; otherwise
                     // the throw is caught and the alarm still ends the session on time.
                     startService(context)
@@ -174,7 +179,9 @@ object KeepAwake {
 
     fun onSettingChanged(context: Context) {
         try {
-            if (engine(context).onSettingChanged()) Log.i(TAG, "Auto screen off reverted; re-applied 30 min")
+            if (engine(context).onSettingChanged(overlayActive = canDrawOverlays(context))) {
+                Log.i(TAG, "Auto screen off reverted; re-applied 30 min")
+            }
         } catch (e: Exception) {
             Log.w(TAG, "onSettingChanged failed", e)
         }
@@ -185,6 +192,31 @@ object KeepAwake {
     fun canDrawOverlays(context: Context): Boolean = Settings.canDrawOverlays(context)
 
     fun canWriteSettings(context: Context): Boolean = Settings.System.canWrite(context)
+
+    fun canScheduleExactAlarms(context: Context): Boolean =
+        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            context.getSystemService(AlarmManager::class.java)?.canScheduleExactAlarms() == true
+
+    fun resetTimeoutToDefault(context: Context, timeoutMs: Int = 30_000): Boolean {
+        val app = context.applicationContext
+        if (!canWriteSettings(app)) return false
+        val eng = engine(app)
+        val ok = synchronized(eng) {
+            if (eng.isActive()) return@synchronized false
+            SystemTimeoutSettings(app).write(timeoutMs)
+            val matched = systemTimeout(app) == timeoutMs
+            if (matched && eng.restoreOwed()) {
+                val store = PrefsSessionStore(app)
+                store.save(store.load().copy(restoreOwed = false, originalTimeout = 0))
+            }
+            matched
+        }
+        if (ok) {
+            notifyTile(app)
+            updateRestoreNotice(app)
+        }
+        return ok
+    }
 
     fun openOverlaySettings(context: Context): Boolean = openFirst(
         context,
@@ -354,6 +386,7 @@ object KeepAwake {
             restoreOwed = prefs.getBoolean("restore_owed", false),
             originalTimeout = prefs.getInt("original_timeout", 0),
             reasserts = prefs.getInt("reasserts", 0),
+            lastReassertElapsed = prefs.getLong("last_reassert_elapsed", 0L),
         )
 
         override fun save(state: KeepAwakeEngine.SessionState) {
@@ -365,6 +398,7 @@ object KeepAwake {
                 .putBoolean("restore_owed", state.restoreOwed)
                 .putInt("original_timeout", state.originalTimeout)
                 .putInt("reasserts", state.reasserts)
+                .putLong("last_reassert_elapsed", state.lastReassertElapsed)
                 .commit()
         }
     }

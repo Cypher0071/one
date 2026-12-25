@@ -58,6 +58,10 @@ internal object GlanceCache {
         }
     }
 
+    /** True when a weather reading recorded at [atMs] is recent enough to display at [nowMs]. Pure — unit-tested. */
+    fun isDisplayableWeatherAge(atMs: Long, nowMs: Long): Boolean =
+        nowMs - atMs in 0 until WEATHER_MAX_DISPLAY_AGE_MS
+
     /**
      * Last REAL reading (memory, else disk), shown up to [WEATHER_MAX_DISPLAY_AGE_MS]
      * old. Before any reading exists it is [WeatherInfo.UNKNOWN], never a made-up value.
@@ -66,13 +70,13 @@ internal object GlanceCache {
      */
     fun weather(context: Context, now: Long = System.currentTimeMillis()): WeatherInfo {
         memoryWeather?.let { cached ->
-            if (now - memoryWeatherAt < WEATHER_MAX_DISPLAY_AGE_MS) return cached
+            if (isDisplayableWeatherAge(memoryWeatherAt, now)) return cached
         }
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val at = prefs.getLong("weather_at", 0L)
         val temp = prefs.getString("weather_temp", null)
         val code = prefs.getInt("weather_code", -1)
-        if (temp != null && code >= 0 && now - at in 0 until WEATHER_MAX_DISPLAY_AGE_MS) {
+        if (temp != null && code >= 0 && isDisplayableWeatherAge(at, now)) {
             val isDay = prefs.getBoolean("weather_is_day", true)
             return WeatherInfo(temp, WeatherHelper.getWeatherDrawableRes(code, isDay), code, isDay).also {
                 memoryWeather = it
@@ -115,7 +119,7 @@ internal object GlanceCache {
     }
 
     fun shouldRefreshCalendar(now: Long = System.currentTimeMillis()): Boolean {
-        if (memoryCalendarFetchedAt == 0L) return true
+        if (memoryCalendarFetchedAt == 0L || now < memoryCalendarFetchedAt) return true
         val event = memoryEvent
         if (event == null) {
             return (now - memoryCalendarFetchedAt) >= CALENDAR_EMPTY_REFRESH_MS

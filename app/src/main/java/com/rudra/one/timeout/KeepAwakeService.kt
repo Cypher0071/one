@@ -27,6 +27,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.rudra.one.MainActivity
 import com.rudra.one.R
+import java.lang.ref.WeakReference
 
 /**
  * Foreground service that physically holds the screen on for the active session.
@@ -56,7 +57,6 @@ class KeepAwakeService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        isRunning = true
         createChannel()
         registerScreenReceiver()
         registerTimeoutObserver()
@@ -67,10 +67,27 @@ class KeepAwakeService : Service() {
         val foreground = goForeground()
 
         if (intent?.action == ACTION_STOP) {
+            isRunning = false
+            activeInstance = null
             KeepAwake.stop(this) // stops this service
             return START_NOT_STICKY
         }
-        if (!foreground || KeepAwake.reconcile(this) != KeepAwakeEngine.Reconciled.ACTIVE) {
+        if (!foreground) {
+            // Roll back active=false and restore SCREEN_OFF_TIMEOUT so the app never claims
+            // "Active" with zero holds.
+            isRunning = false
+            activeInstance = null
+            KeepAwake.stop(this)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        // Mark running before reconcile() so Reconciled.ACTIVE calls refreshHolds()
+        // instead of re-entering startForegroundService() in a loop.
+        activeInstance = WeakReference(this)
+        isRunning = true
+        if (KeepAwake.reconcile(this) != KeepAwakeEngine.Reconciled.ACTIVE) {
+            isRunning = false
+            activeInstance = null
             stopSelf()
             return START_NOT_STICKY
         }
@@ -81,6 +98,7 @@ class KeepAwakeService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        activeInstance = null
         handler.removeCallbacksAndMessages(null)
         unregisterScreenReceiver()
         unregisterTimeoutObserver()
@@ -94,6 +112,8 @@ class KeepAwakeService : Service() {
             stopSelf()
             return
         }
+        // Backup in case ColorOS reverted SCREEN_OFF_TIMEOUT without firing ContentObserver.
+        if (!KeepAwake.canDrawOverlays(this)) KeepAwake.onSettingChanged(this)
         applyHolds()
         scheduleEndCheck()
     }
@@ -236,10 +256,10 @@ class KeepAwakeService : Service() {
             Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
-        val turnOff = PendingIntent.getService(
+        val turnOff = PendingIntent.getBroadcast(
             this,
             3002,
-            Intent(this, KeepAwakeService::class.java).setAction(ACTION_STOP),
+            Intent(this, KeepAwakeStopReceiver::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
         val builder = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -285,6 +305,16 @@ class KeepAwakeService : Service() {
 
         @Volatile var isRunning: Boolean = false
             private set
+
+        @Volatile private var activeInstance: WeakReference<KeepAwakeService>? = null
+
+        fun refreshHolds() {
+            activeInstance?.get()?.let { svc ->
+                svc.handler.post {
+                    if (isRunning && activeInstance?.get() === svc) svc.applyHolds()
+                }
+            }
+        }
 
         fun ensureChannel(context: Context) {
             val mgr = context.getSystemService(NotificationManager::class.java) ?: return

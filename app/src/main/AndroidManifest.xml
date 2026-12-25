@@ -84,7 +84,6 @@
             android:exported="false"
             android:excludeFromRecents="true"
             android:noHistory="true"
-            android:showWhenLocked="true"
             android:taskAffinity=""
             android:theme="@style/Theme.TimeoutTrampoline" />
 
@@ -160,6 +159,10 @@
                 <action android:name="android.intent.action.QUICKBOOT_POWERON" />
             </intent-filter>
         </receiver>
+
+        <receiver
+            android:name=".timeout.KeepAwakeStopReceiver"
+            android:exported="false" />
 
     </application>
 

@@ -46,7 +46,17 @@ object WeatherHelper {
     @Volatile private var lastFixAt: Long = 0L
 
     /** True when a fix taken at [fixAtMs] is still fresh enough to reuse at [nowMs]. Pure — unit-tested. */
-    fun isFixReusable(fixAtMs: Long, nowMs: Long): Boolean = nowMs - fixAtMs < FIX_REUSE_MS
+    fun isFixReusable(fixAtMs: Long, nowMs: Long): Boolean = nowMs - fixAtMs in 0 until FIX_REUSE_MS
+
+    /** True when cached coordinates may be read/reused. Pure — unit-tested. */
+    fun shouldUseSavedCoords(hasPermission: Boolean): Boolean = hasPermission
+
+    /** True when either coarse or fine location permission is currently granted. */
+    fun hasLocationPermission(context: Context): Boolean {
+        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
+        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
+        return coarse == PackageManager.PERMISSION_GRANTED || fine == PackageManager.PERMISSION_GRANTED
+    }
 
     /** Rounds like the system weather apps (26.6 -> 27, -0.4 -> 0, never "-0"). Pure — unit-tested. */
     fun formatTemperature(celsius: Double): String {
@@ -92,6 +102,12 @@ object WeatherHelper {
      */
     private suspend fun resolveCoordinates(context: Context): Pair<Double, Double>? {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!shouldUseSavedCoords(hasLocationPermission(context))) {
+            lastFix = null
+            lastFixAt = 0L
+            prefs.edit().remove("lat").remove("lon").apply()
+            return null
+        }
         val locManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
         val fix: Location? = if (locManager == null) null else try {
             val nowMs = System.currentTimeMillis()
@@ -126,9 +142,7 @@ object WeatherHelper {
      * expiry — the caller then falls back to last-known coordinates.
      */
     private suspend fun freshLocation(context: Context, locManager: LocationManager): Location? {
-        val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION)
-        val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION)
-        if (coarse != PackageManager.PERMISSION_GRANTED && fine != PackageManager.PERMISSION_GRANTED) return null
+        if (!hasLocationPermission(context)) return null
         val provider = pickFreshProvider(
             networkEnabled = try {
                 locManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)

@@ -7,6 +7,7 @@ import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.util.Log
+import android.widget.Toast
 import com.rudra.one.R
 import com.rudra.one.timeout.KeepAwake
 import com.rudra.one.timeout.TimeoutToggleActivity
@@ -51,6 +52,7 @@ class ScreenTimeoutTileService : TileService() {
             }
         } catch (e: Exception) {
             Log.e(TAG, "Could not launch trampoline", e)
+            Toast.makeText(applicationContext, getString(R.string.keep_awake_failed_toast), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -76,7 +78,9 @@ class ScreenTimeoutTileService : TileService() {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) tile.subtitle = subtitle
             tile.contentDescription = "${tile.label}, $subtitle"
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                tile.activityLaunchForClick = trampolinePendingIntent()
+                // While locked, clear activityLaunchForClick so taps fall through to
+                // onClick() -> unlockAndRun { launchTrampoline() }, consistent across API levels.
+                tile.activityLaunchForClick = if (isLocked) null else trampolinePendingIntent()
             }
             tile.updateTile()
         } catch (e: Exception) {

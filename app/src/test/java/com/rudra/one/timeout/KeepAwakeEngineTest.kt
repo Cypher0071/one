@@ -209,21 +209,80 @@ class KeepAwakeEngineTest {
 
     @Test
     fun oemRevertToOriginal_isReasserted_boundedPerSession() {
+        assertEquals(20, KeepAwakeEngine.MAX_REASSERTS)
         val e = engine()
         e.start()
         repeat(KeepAwakeEngine.MAX_REASSERTS) {
+            clock.now += KeepAwakeEngine.MIN_REASSERT_INTERVAL_MS
             settings.value = s30 // battery saver / OEM snaps it back
             assertTrue(e.onSettingChanged())
             assertEquals(m30, settings.value)
         }
+        clock.now += KeepAwakeEngine.MIN_REASSERT_INTERVAL_MS
         settings.value = s30
         assertFalse(e.onSettingChanged())
 
-        // A new session gets a fresh budget.
+        // A new session gets a fresh budget and clears the cooldown.
         e.stop()
+        assertEquals(0L, store.state.lastReassertElapsed)
+        e.start()
+        assertEquals(0L, store.state.lastReassertElapsed)
+        settings.value = s30
+        assertTrue(e.onSettingChanged())
+    }
+
+    @Test
+    fun onSettingChanged_respectsCooldownInterval() {
+        val e = engine()
         e.start()
         settings.value = s30
         assertTrue(e.onSettingChanged())
+        assertEquals(m30, settings.value)
+        assertEquals(1, store.state.reasserts)
+
+        clock.now += KeepAwakeEngine.MIN_REASSERT_INTERVAL_MS - 1
+        settings.value = s30
+        assertFalse(e.onSettingChanged())
+        assertEquals(s30, settings.value)
+        assertEquals(1, store.state.reasserts)
+
+        clock.now += 1
+        assertTrue(e.onSettingChanged())
+        assertEquals(m30, settings.value)
+        assertEquals(2, store.state.reasserts)
+    }
+
+    @Test
+    fun onSettingChanged_failedWriteOrUnstuckReadback_returnsFalseAndCountsTowardCap() {
+        val e = engine()
+        e.start()
+
+        settings.blockWrites = true
+        settings.value = s30
+        assertFalse(e.onSettingChanged())
+        assertEquals(1, store.state.reasserts)
+        assertEquals(clock.now, store.state.lastReassertElapsed)
+
+        // OEM accepts write() but read-back stays at the reverted value.
+        settings.blockWrites = false
+        settings.clamp = { if (it == m30) s30 else it }
+        clock.now += KeepAwakeEngine.MIN_REASSERT_INTERVAL_MS
+        assertFalse(e.onSettingChanged())
+        assertEquals(2, store.state.reasserts)
+
+        repeat(KeepAwakeEngine.MAX_REASSERTS - 2) {
+            clock.now += KeepAwakeEngine.MIN_REASSERT_INTERVAL_MS
+            settings.value = s30
+            assertFalse(e.onSettingChanged())
+        }
+        assertEquals(KeepAwakeEngine.MAX_REASSERTS, store.state.reasserts)
+
+        // Even once writes stick again, the session cap is exhausted.
+        settings.clamp = { it }
+        clock.now += KeepAwakeEngine.MIN_REASSERT_INTERVAL_MS
+        settings.value = s30
+        assertFalse(e.onSettingChanged())
+        assertEquals(s30, settings.value)
     }
 
     @Test
@@ -273,6 +332,47 @@ class KeepAwakeEngineTest {
         e.start()
         assertEquals(e.durationMs, e.remainingMs())
         assertEquals(s30, store.state.originalTimeout)
+    }
+
+    @Test
+    fun overlayActive_neverWritesOrOwesSystemTimeout() {
+        val e = engine()
+        val r = e.start(overlayActive = true)
+        assertFalse(r.settingApplied)
+        assertTrue(e.isActive())
+        assertTrue(settings.writes.isEmpty())
+        assertFalse(store.state.restoreOwed)
+        assertEquals(s30, settings.value)
+        assertEquals(RestoreResult.NotOwed, e.stop())
+    }
+
+    @Test
+    fun overlayActive_onSettingChangedDoesNotFightTimeout() {
+        val e = engine()
+        e.start(overlayActive = false)
+        settings.value = s30
+        assertFalse(e.onSettingChanged(overlayActive = true))
+        assertEquals(s30, settings.value)
+        assertEquals(0, store.state.reasserts)
+    }
+
+    @Test
+    fun overlayActive_preservesExistingOwedRestoreWithoutWritingTarget() {
+        val e = engine()
+        e.start(overlayActive = false)
+        settings.blockWrites = true
+        assertTrue(e.stop() is RestoreResult.Failed)
+        assertTrue(store.state.restoreOwed)
+        assertEquals(s30, store.state.originalTimeout)
+        settings.writes.clear()
+
+        settings.blockWrites = false
+        val r = e.start(overlayActive = true)
+        assertFalse(r.settingApplied)
+        assertTrue(e.isActive())
+        assertTrue(store.state.restoreOwed)
+        assertEquals(s30, store.state.originalTimeout)
+        assertTrue(settings.writes.isEmpty())
     }
 
     @Test
