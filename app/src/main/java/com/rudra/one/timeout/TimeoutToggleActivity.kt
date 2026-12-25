@@ -76,7 +76,7 @@ class TimeoutToggleActivity : Activity() {
                 val started = KeepAwake.start(context)
                 when {
                     !started -> context.getString(R.string.keep_awake_failed_toast)
-                    !KeepAwake.canDrawOverlays(context) && !KeepAwake.canWriteSettings(context) ->
+                    !KeepAwake.canDrawOverlays(context) ->
                         context.getString(R.string.keep_awake_on_weak_toast, KeepAwake.formatEndTime(context))
                     else -> context.getString(R.string.keep_awake_on_toast, KeepAwake.formatEndTime(context))
                 }

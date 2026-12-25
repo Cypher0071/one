@@ -22,6 +22,35 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Bounds a BroadcastReceiver goAsync() wait below Android's 10s ANR limit and
+ * ensures finish() runs at most once even if completion and timeout race.
+ */
+internal class PendingResultGuard(
+    private val finishAction: () -> Unit,
+    timeoutMs: Long,
+    scheduleTimeout: (Runnable, Long) -> Unit,
+    private val cancelTimeout: (Runnable) -> Unit
+) {
+    private val finished = AtomicBoolean(false)
+    private val timeoutRunnable = Runnable { finish() }
+
+    init {
+        scheduleTimeout(timeoutRunnable, timeoutMs)
+    }
+
+    fun finish() {
+        if (finished.compareAndSet(false, true)) {
+            cancelTimeout(timeoutRunnable)
+            try {
+                finishAction()
+            } catch (_: Exception) {
+            }
+        }
+    }
+}
 
 class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
 
@@ -85,7 +114,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 // Exported receiver: anyone can send this. Ignore bursts; the real
                 // minute alarm is >= 60s apart.
                 val now = android.os.SystemClock.elapsedRealtime()
-                if (now - lastForceUpdateAt < FORCE_UPDATE_DEBOUNCE_MS) {
+                if (lastForceUpdateAt != 0L && now - lastForceUpdateAt < FORCE_UPDATE_DEBOUNCE_MS) {
                     // Burst: skip the network refresh, but still repaint and re-arm so a
                     // debounced REAL tick (e.g. overdue alarm + on-time alarm) never
                     // breaks the minute chain.
@@ -97,18 +126,19 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     return
                 }
                 lastForceUpdateAt = now
-                val pendingResult = goAsync()
+                val app = context.applicationContext
+                val guard = createPendingResultGuard(goAsync())
                 ioScope.launch {
                     try {
-                        val pm = context.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                        val pm = app.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
                         val wl = pm?.newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "one:MinuteAlarmWakeLock")
                         try {
                             wl?.acquire(2000L)
-                            scheduleMinuteAlarm(context)
-                            pushFast(context, force = true)
-                            NiagaraGlanceService.startIfWidgetsExist(context)
+                            scheduleMinuteAlarm(app)
+                            pushFast(app, force = true)
+                            NiagaraGlanceService.startIfWidgetsExist(app)
                             if (!GlanceCache.weatherFresh() || GlanceCache.shouldRefreshCalendar(System.currentTimeMillis())) {
-                                pushFull(context)
+                                pushFull(app)
                             }
                         } finally {
                             try {
@@ -117,14 +147,18 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                             }
                         }
                     } finally {
-                        try {
-                            pendingResult.finish()
-                        } catch (_: Exception) {
-                        }
+                        guard.finish()
                     }
                 }
             }
-            Intent.ACTION_PROVIDER_CHANGED,
+            Intent.ACTION_PROVIDER_CHANGED -> {
+                scheduleMinuteAlarm(context)
+                pushFast(context, force = true)
+                NiagaraGlanceService.startIfWidgetsExist(context)
+                // Calendar sync bursts must never block on GPS or Open-Meteo.
+                val guard = createPendingResultGuard(goAsync())
+                refreshCalendarAsync(context, guard)
+            }
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
             Intent.ACTION_LOCALE_CHANGED,
@@ -133,8 +167,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                 scheduleMinuteAlarm(context)
                 pushFast(context, force = true)
                 NiagaraGlanceService.startIfWidgetsExist(context)
-                val pendingResult = goAsync()
-                pushFull(context, pendingResult)
+                val guard = createPendingResultGuard(goAsync())
+                pushFull(context, guard)
             }
         }
         super.onReceive(context, intent)
@@ -147,9 +181,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         private const val SCREEN_ON_DEBOUNCE_MS = 10_000L
         private const val MINUTE_ALARM_REQUEST = 4401
         private const val FORCE_UPDATE_DEBOUNCE_MS = 5_000L
+        private const val GO_ASYNC_TIMEOUT_MS = 6_000L
 
         private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private val mainHandler = Handler(Looper.getMainLooper())
+        private val pushFastLock = Any()
 
         @Volatile private var lastSnapshot: GlanceSnapshot? = null
         @Volatile private var lastBatteryPct: Int = Int.MIN_VALUE
@@ -164,7 +200,17 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         private val fullLock = Any()
         private var fullJob: Job? = null
         private var fullRerun = false
-        private val fullPendingResults = mutableListOf<BroadcastReceiver.PendingResult>()
+        private val fullPendingResults = mutableListOf<PendingResultGuard>()
+
+        private fun createPendingResultGuard(
+            pendingResult: BroadcastReceiver.PendingResult,
+            timeoutMs: Long = GO_ASYNC_TIMEOUT_MS
+        ): PendingResultGuard = PendingResultGuard(
+            finishAction = { pendingResult.finish() },
+            timeoutMs = timeoutMs,
+            scheduleTimeout = { runnable, delayMs -> mainHandler.postDelayed(runnable, delayMs) },
+            cancelTimeout = { runnable -> mainHandler.removeCallbacks(runnable) }
+        )
 
         fun ensureMonitor(context: Context) = ensureBatteryMonitorRegistered(context)
 
@@ -176,21 +222,23 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         fun pushFast(context: Context, force: Boolean = false) {
             val app = context.applicationContext
             ensureBatteryMonitorRegistered(app)
-            val ids = widgetIds(app)
-            if (ids.isEmpty()) return
-            val snap = currentSnapshot(app)
-            if (!force && snap == lastSnapshot) return
-            lastSnapshot = snap
-            val mgr = AppWidgetManager.getInstance(app)
-            for (id in ids) {
-                try {
-                    val options = mgr.getAppWidgetOptions(id)
-                    val effectiveH = getEffectiveWidgetHeightDp(options)
-                    val effectiveW = getEffectiveWidgetWidthDp(options)
-                    val views = GlanceRenderer.build(app, snap, effectiveH, effectiveW)
-                    mgr.updateAppWidget(id, views)
-                } catch (e: Exception) {
-                    Log.w(TAG, "updateAppWidget failed for id=$id", e)
+            synchronized(pushFastLock) {
+                val ids = widgetIds(app)
+                if (ids.isEmpty()) return
+                val snap = currentSnapshot(app)
+                if (!force && snap == lastSnapshot) return
+                lastSnapshot = snap
+                val mgr = AppWidgetManager.getInstance(app)
+                for (id in ids) {
+                    try {
+                        val options = mgr.getAppWidgetOptions(id)
+                        val effectiveH = getEffectiveWidgetHeightDp(options)
+                        val effectiveW = getEffectiveWidgetWidthDp(options)
+                        val views = GlanceRenderer.build(app, snap, effectiveH, effectiveW)
+                        mgr.updateAppWidget(id, views)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "updateAppWidget failed for id=$id", e)
+                    }
                 }
             }
         }
@@ -272,11 +320,11 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
          * screen-on/plug event, so in a burst the weather could never finish.
          * A trigger arriving mid-run schedules exactly one more pass.
          */
-        private fun pushFull(context: Context, pendingResult: BroadcastReceiver.PendingResult? = null) {
+        private fun pushFull(context: Context, pendingGuard: PendingResultGuard? = null) {
             val app = context.applicationContext
             ensureBatteryMonitorRegistered(app)
             synchronized(fullLock) {
-                pendingResult?.let { fullPendingResults += it }
+                pendingGuard?.let { fullPendingResults += it }
                 if (fullJob?.isActive == true) {
                     fullRerun = true
                     return
@@ -288,7 +336,7 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
         private suspend fun runFullPasses(app: Context) {
             while (true) {
                 // Results queued before this pass are finished by it, so a goAsync()
-                // broadcast waits at most ~one pass, never an unbounded rerun chain.
+                // broadcast waits at most ~one pass (and is further capped by PendingResultGuard).
                 val owned = synchronized(fullLock) {
                     fullRerun = false
                     fullPendingResults.toList().also { fullPendingResults.clear() }
@@ -313,11 +361,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     Log.w(TAG, "pushFull failed", e)
                 } finally {
                     mainHandler.post { pushFast(app, force = true) }
-                    for (pr in owned) {
-                        try {
-                            pr.finish()
-                        } catch (_: Exception) {
-                        }
+                    for (guard in owned) {
+                        guard.finish()
                     }
                 }
                 val again = synchronized(fullLock) {
@@ -352,9 +397,14 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
             updateAllWidgets(context)
         }
 
-        fun refreshCalendar(context: Context) {
+        fun refreshCalendar(context: Context) = refreshCalendarAsync(context, null)
+
+        private fun refreshCalendarAsync(context: Context, pendingGuard: PendingResultGuard?) {
             val app = context.applicationContext
-            if (!CalendarHelper.hasPermission(app)) return
+            if (!CalendarHelper.hasPermission(app)) {
+                pendingGuard?.finish()
+                return
+            }
             ioScope.launch {
                 try {
                     val gen = GlanceCache.claimCalendarQuery()
@@ -365,6 +415,8 @@ class NiagaraGlanceWidgetReceiver : AppWidgetProvider() {
                     mainHandler.post { pushFast(app, force = true) }
                 } catch (e: Exception) {
                     Log.w(TAG, "refreshCalendar failed", e)
+                } finally {
+                    pendingGuard?.finish()
                 }
             }
         }

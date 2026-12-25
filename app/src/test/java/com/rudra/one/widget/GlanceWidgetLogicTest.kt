@@ -418,30 +418,35 @@ class GlanceWidgetLogicTest {
     @Test
     fun testGlanceCacheRefreshDecisionLogic() {
         val nowMs = 1757250000000L
+        try {
+            // 1. Initial state (never fetched)
+            GlanceCache.memoryEvent = null
+            GlanceCache.memoryCalendarFetchedAt = 0L
+            assertEquals(true, GlanceCache.shouldRefreshCalendar(nowMs))
 
-        // 1. Initial state (never fetched)
-        GlanceCache.memoryCalendarFetchedAt = 0L
-        assertEquals(true, GlanceCache.shouldRefreshCalendar(nowMs))
+            // 2. Active event within window, freshly fetched
+            val activeEvent = com.rudra.one.widget.data.CalendarEventDetails(
+                title = "Standup",
+                startMs = nowMs + (10 * 60 * 1000L),
+                endMs = nowMs + (40 * 60 * 1000L),
+                isAllDay = false,
+                additionalCount = 0
+            )
+            GlanceCache.memoryEvent = activeEvent
+            GlanceCache.memoryCalendarFetchedAt = nowMs
+            assertEquals("Recently fetched active event should not require immediate refresh", false, GlanceCache.shouldRefreshCalendar(nowMs + 60_000L))
 
-        // 2. Active event within window, freshly fetched
-        val activeEvent = com.rudra.one.widget.data.CalendarEventDetails(
-            title = "Standup",
-            startMs = nowMs + (10 * 60 * 1000L),
-            endMs = nowMs + (40 * 60 * 1000L),
-            isAllDay = false,
-            additionalCount = 0
-        )
-        GlanceCache.memoryEvent = activeEvent
-        GlanceCache.memoryCalendarFetchedAt = nowMs
-        assertEquals("Recently fetched active event should not require immediate refresh", false, GlanceCache.shouldRefreshCalendar(nowMs + 60_000L))
+            // 3. Current event just finished (now >= endMs) -> must refresh immediately!
+            assertEquals("When current event ends, shouldRefreshCalendar must return true to fetch next event", true, GlanceCache.shouldRefreshCalendar(activeEvent.endMs))
 
-        // 3. Current event just finished (now >= endMs) -> must refresh immediately!
-        assertEquals("When current event ends, shouldRefreshCalendar must return true to fetch next event", true, GlanceCache.shouldRefreshCalendar(activeEvent.endMs))
-
-        // 4. Empty agenda (no event) after 5 minutes -> should re-check
-        GlanceCache.memoryEvent = null
-        GlanceCache.memoryCalendarFetchedAt = nowMs
-        assertEquals("Empty calendar should re-check after 5 minutes", true, GlanceCache.shouldRefreshCalendar(nowMs + (5 * 60 * 1000L) + 10L))
+            // 4. Empty agenda (no event) after 5 minutes -> should re-check
+            GlanceCache.memoryEvent = null
+            GlanceCache.memoryCalendarFetchedAt = nowMs
+            assertEquals("Empty calendar should re-check after 5 minutes", true, GlanceCache.shouldRefreshCalendar(nowMs + (5 * 60 * 1000L) + 10L))
+        } finally {
+            GlanceCache.memoryEvent = null
+            GlanceCache.memoryCalendarFetchedAt = 0L
+        }
     }
 
     @Test
@@ -911,22 +916,67 @@ class GlanceWidgetLogicTest {
     }
 
     @Test
-    fun testClockRenderingPreservesFontMetricsDescent() {
+    fun testClockRenderingUsesFontMetricsAndCropClockInk() {
         val rendererFile = java.io.File("src/main/java/com/rudra/one/widget/GlanceRenderer.kt").let {
             if (it.exists()) it else java.io.File("app/src/main/java/com/rudra/one/widget/GlanceRenderer.kt")
         }
         assertTrue("GlanceRenderer.kt must exist", rendererFile.exists())
         val code = rendererFile.readText()
 
-        // Verify natural font metrics calculation is used
+        // renderText preserves natural font metrics (descent - ascent) so row text descenders never clip
         assertTrue("renderText must calculate height using font metrics descent - ascent",
             code.contains("val fm = paint.fontMetrics") &&
             code.contains("val height = ceil(fm.descent - fm.ascent).toInt().coerceAtLeast(1)") &&
             code.contains("Canvas(bmp).drawText(text, 0f, -fm.ascent, paint)"))
 
-        // Regression guard: tightVertical must NOT be reintroduced to prevent row 2 collision
+        // Clock vertical whitespace is trimmed safely by pixel scan in cropClockInk,
+        // not via getTextBounds or the removed tightVertical flag
+        assertTrue("GlanceRenderer must trim clock whitespace via cropClockInk",
+            code.contains("private fun cropClockInk(bmp: Bitmap): Bitmap") &&
+            code.contains("cropClockInk(renderText("))
         assertTrue("GlanceRenderer must not use tightVertical", !code.contains("tightVertical"))
         assertTrue("GlanceRenderer must not strip clock descent via getTextBounds", !code.contains("getTextBounds"))
+    }
+
+    @Test
+    fun testShouldShowWeatherIcon() {
+        assertEquals(false, GlanceRenderer.shouldShowWeatherIcon(0))
+        assertEquals(true, GlanceRenderer.shouldShowWeatherIcon(123))
+    }
+
+    @Test
+    fun testGlanceRendererThreadSafetyAndWeatherIconVisibilityGuards() {
+        val rendererFile = java.io.File("src/main/java/com/rudra/one/widget/GlanceRenderer.kt").let {
+            if (it.exists()) it else java.io.File("app/src/main/java/com/rudra/one/widget/GlanceRenderer.kt")
+        }
+        assertTrue("GlanceRenderer.kt must exist", rendererFile.exists())
+        val code = rendererFile.readText()
+
+        assertTrue("GlanceRenderer must declare cacheLock", code.contains("private val cacheLock = Any()"))
+        val syncCount = Regex("""synchronized\s*\(\s*cacheLock\s*\)""").findAll(code).count()
+        assertTrue("GlanceRenderer must guard cache operations with synchronized(cacheLock)", syncCount >= 6)
+
+        val forbiddenUnwraps = listOf(
+            "cachedDateBmp!!",
+            "cachedBatteryBmp!!",
+            "cachedWeatherBmp!!",
+            "cachedWeatherIconBmp!!",
+            "cachedAgendaBmp!!",
+            "agenda!!"
+        )
+        for (expr in forbiddenUnwraps) {
+            assertTrue("GlanceRenderer must not force-unwrap $expr", !code.contains(expr))
+        }
+
+        assertTrue(
+            "GlanceRenderer must gate weather icon rendering with shouldShowWeatherIcon(iconRes)",
+            code.contains("if (shouldShowWeatherIcon(iconRes))")
+        )
+        assertTrue(
+            "GlanceRenderer must toggle glance_weather_icon visibility between VISIBLE and GONE",
+            code.contains("views.setViewVisibility(R.id.glance_weather_icon, View.VISIBLE)") &&
+            code.contains("views.setViewVisibility(R.id.glance_weather_icon, View.GONE)")
+        )
     }
 }
 

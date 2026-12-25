@@ -4,18 +4,22 @@ import android.Manifest
 import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -55,13 +59,21 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.OutlinedButton
 import androidx.core.content.ContextCompat
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.text.style.TextOverflow
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.rudra.one.service.ScreenTimeoutTileService
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.rudra.one.timeout.KeepAwake
+import com.rudra.one.timeout.KeepAwakeEngine
 import com.rudra.one.timeout.TimeoutToggleActivity
+import com.rudra.one.update.AppUpdateChecker
+import com.rudra.one.update.ReleaseInfo
+import com.rudra.one.update.UpdateCheckResult
 import com.rudra.one.widget.NiagaraGlanceService
 import com.rudra.one.widget.NiagaraGlanceWidgetReceiver
 
@@ -75,6 +87,10 @@ private val WorkSans = FontFamily(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+        )
         NiagaraGlanceService.startIfWidgetsExist(this)
         NiagaraGlanceWidgetReceiver.updateAllWidgets(this)
         setContent {
@@ -118,12 +134,8 @@ fun OneAppScreen() {
 
     var isBatteryOptimizedIgnored by remember {
         mutableStateOf(
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-            } else {
-                true
-            }
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)
+                ?.isIgnoringBatteryOptimizations(context.packageName) == true
         )
     }
 
@@ -152,24 +164,83 @@ fun OneAppScreen() {
     }
 
     var keepAwake by remember { mutableStateOf(KeepAwakeUiState.read(context)) }
+    val currentVersion = remember { AppUpdateChecker.currentVersionName(context) }
+    var availableUpdate by remember { mutableStateOf(AppUpdateChecker.cachedAvailableUpdate(context)) }
+    var isCheckingUpdate by remember { mutableStateOf(false) }
+    var updateStatusText by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
     fun refreshTimeoutState() {
         keepAwake = KeepAwakeUiState.read(context)
     }
 
-    // Cheap poll so the card flips when the tile/notification/expiry changes the session.
+    fun checkForUpdatesManually() {
+        if (isCheckingUpdate) return
+        isCheckingUpdate = true
+        updateStatusText = null
+        coroutineScope.launch {
+            try {
+                when (val result = AppUpdateChecker.checkForUpdate(context, force = true)) {
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        availableUpdate = result.release
+                        updateStatusText = context.getString(
+                            R.string.update_status_available,
+                            result.release.versionName
+                        )
+                        Toast.makeText(
+                            context,
+                            context.getString(R.string.update_toast_available, result.release.versionName),
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    UpdateCheckResult.UpToDate -> {
+                        availableUpdate = null
+                        updateStatusText = context.getString(R.string.update_status_up_to_date)
+                    }
+                    UpdateCheckResult.Skipped -> Unit
+                    is UpdateCheckResult.NoRelease -> {
+                        updateStatusText = result.message
+                    }
+                    is UpdateCheckResult.Error -> {
+                        updateStatusText = result.message
+                    }
+                }
+            } finally {
+                isCheckingUpdate = false
+            }
+        }
+    }
+
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Silent background check on launch; respects AppUpdateChecker's cooldown.
     LaunchedEffect(Unit) {
-        while (true) {
-            delay(5_000)
-            val now = KeepAwakeUiState.read(context)
-            if (now != keepAwake) keepAwake = now
+        when (AppUpdateChecker.checkForUpdate(context, force = false)) {
+            is UpdateCheckResult.UpdateAvailable -> {
+                availableUpdate = AppUpdateChecker.cachedAvailableUpdate(context)
+            }
+            UpdateCheckResult.UpToDate -> availableUpdate = null
+            UpdateCheckResult.Skipped,
+            is UpdateCheckResult.NoRelease,
+            is UpdateCheckResult.Error -> Unit
+        }
+    }
+
+    // Cheap poll so the card flips when the tile/notification/expiry changes the session.
+    // Runs only while STARTED so backgrounded Activities stop polling.
+    LaunchedEffect(lifecycleOwner) {
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                delay(5_000)
+                val now = KeepAwakeUiState.read(context)
+                if (now != keepAwake) keepAwake = now
+            }
         }
     }
 
     // Settings-backed grants (battery optimization, exact alarms, write settings) have no
     // activity-result callback. Re-query everything on return so the cards
     // flip to Granted immediately (fixes stale Zero-Lag status).
-    val lifecycleOwner = LocalLifecycleOwner.current
     DisposableEffect(lifecycleOwner, context) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -193,11 +264,9 @@ fun OneAppScreen() {
                     NiagaraGlanceWidgetReceiver.refreshWeatherNow(context)
                 }
                 hasLocationPermission = locationGranted
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    isBatteryOptimizedIgnored =
-                        pm?.isIgnoringBatteryOptimizations(context.packageName) == true
-                }
+                val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                isBatteryOptimizedIgnored =
+                    pm?.isIgnoringBatteryOptimizations(context.packageName) == true
                 hasNotificationPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     ContextCompat.checkSelfPermission(
                         context,
@@ -213,6 +282,18 @@ fun OneAppScreen() {
                     true
                 }
                 refreshTimeoutState()
+                val previousUpdate = availableUpdate
+                val cachedUpdate = AppUpdateChecker.cachedAvailableUpdate(context)
+                availableUpdate = cachedUpdate
+                if (previousUpdate != null && cachedUpdate == null) {
+                    val staleAvailableStatus = context.getString(
+                        R.string.update_status_available,
+                        previousUpdate.versionName
+                    )
+                    if (updateStatusText == staleAvailableStatus) {
+                        updateStatusText = null
+                    }
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -232,20 +313,24 @@ fun OneAppScreen() {
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasCalendarPermission = isGranted
-        // Agenda can now be read: re-register the ContentObserver (skipped while
-        // denied) and pull the event immediately, bypassing the empty-cache TTL.
-        NiagaraGlanceService.startIfWidgetsExist(context)
-        NiagaraGlanceWidgetReceiver.refreshCalendar(context)
-        NiagaraGlanceWidgetReceiver.updateAllWidgets(context)
+        if (isGranted) {
+            // Agenda can now be read: re-register the ContentObserver (skipped while
+            // denied) and pull the event immediately, bypassing the empty-cache TTL.
+            NiagaraGlanceService.startIfWidgetsExist(context)
+            NiagaraGlanceWidgetReceiver.refreshCalendar(context)
+            NiagaraGlanceWidgetReceiver.updateAllWidgets(context)
+        }
     }
 
     val locationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { isGranted ->
         hasLocationPermission = isGranted
-        // Location unlocks local weather: fetch now, bypassing the failure back-off
-        // left by the earlier no-location attempt.
-        NiagaraGlanceWidgetReceiver.refreshWeatherNow(context)
+        if (isGranted) {
+            // Location unlocks local weather: fetch now, bypassing the failure back-off
+            // left by the earlier no-location attempt.
+            NiagaraGlanceWidgetReceiver.refreshWeatherNow(context)
+        }
     }
 
     Surface(
@@ -255,12 +340,13 @@ fun OneAppScreen() {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .safeDrawingPadding()
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             verticalArrangement = Arrangement.Top,
             horizontalAlignment = Alignment.Start
         ) {
-            Spacer(modifier = Modifier.height(32.dp))
+            Spacer(modifier = Modifier.height(16.dp))
 
             Text(
                 text = "One",
@@ -278,6 +364,28 @@ fun OneAppScreen() {
                 modifier = Modifier.padding(top = 4.dp, bottom = 28.dp)
             )
 
+            availableUpdate?.let { release ->
+                UpdateAvailableCard(
+                    release = release,
+                    currentVersion = currentVersion,
+                    onDownloadClick = {
+                        if (!AppUpdateChecker.openUpdateDownload(context, release)) {
+                            Toast.makeText(
+                                context,
+                                context.getString(R.string.update_open_failed_toast),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    },
+                    onLaterClick = {
+                        AppUpdateChecker.dismissUpdate(context, release.versionName)
+                        availableUpdate = null
+                        updateStatusText = null
+                    }
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+
             KeepAwakeCard(
                 state = keepAwake,
                 onToggleClick = {
@@ -292,6 +400,15 @@ fun OneAppScreen() {
                         KeepAwake.openWriteSettings(context)
                     }
                 },
+                onResetTimeoutClick = {
+                    val ok = KeepAwake.resetTimeoutToDefault(context)
+                    Toast.makeText(
+                        context,
+                        context.getString(if (ok) R.string.keep_awake_reset_ok else R.string.keep_awake_reset_failed),
+                        Toast.LENGTH_LONG
+                    ).show()
+                    refreshTimeoutState()
+                },
                 onOverlayClick = { KeepAwake.openOverlaySettings(context) },
                 onWriteSettingsClick = { KeepAwake.openWriteSettings(context) },
                 onAddTileClick = { requestAddTile(context) }
@@ -305,18 +422,16 @@ fun OneAppScreen() {
                 description = "ColorOS throttles background apps. Allow unrestricted background activity so your clock ticks at 00s with zero delay.",
                 isGranted = isBatteryOptimizedIgnored,
                 onGrantClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                        val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
-                            data = Uri.parse("package:${context.packageName}")
-                        }
+                    val intent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+                        data = Uri.parse("package:${context.packageName}")
+                    }
+                    try {
+                        context.startActivity(intent)
+                    } catch (_: Exception) {
+                        val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
                         try {
-                            context.startActivity(intent)
+                            context.startActivity(fallback)
                         } catch (_: Exception) {
-                            val fallback = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-                            try {
-                                context.startActivity(fallback)
-                            } catch (_: Exception) {
-                            }
                         }
                     }
                 }
@@ -400,6 +515,173 @@ fun OneAppScreen() {
                     )
                 }
             }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            AppUpdateFooterCard(
+                currentVersion = currentVersion,
+                isChecking = isCheckingUpdate,
+                statusText = updateStatusText,
+                onCheckClick = ::checkForUpdatesManually
+            )
+        }
+    }
+}
+
+@Composable
+private fun UpdateAvailableCard(
+    release: ReleaseInfo,
+    currentVersion: String,
+    onDownloadClick: () -> Unit,
+    onLaterClick: () -> Unit
+) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Column(modifier = Modifier.padding(20.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = context.getString(R.string.update_card_title),
+                    fontWeight = FontWeight.SemiBold,
+                    fontFamily = WorkSans,
+                    color = Color.White,
+                    fontSize = 17.sp,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 12.dp)
+                )
+                Text(
+                    text = context.getString(R.string.update_version_badge, release.versionName),
+                    fontSize = 13.sp,
+                    color = Color(0xFF4CAF50),
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    softWrap = false,
+                    textAlign = TextAlign.End
+                )
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(
+                text = context.getString(
+                    if (release.isDirectApk) R.string.update_card_desc_apk else R.string.update_card_desc_page,
+                    currentVersion
+                ),
+                fontSize = 13.sp,
+                color = Color(0xFF9E9E9E)
+            )
+
+            if (release.releaseNotes.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = release.releaseNotes,
+                    fontSize = 13.sp,
+                    color = Color(0xFFCCCCCC),
+                    lineHeight = 19.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+            Button(
+                onClick = onDownloadClick,
+                colors = ButtonDefaults.buttonColors(containerColor = Color.White),
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = context.getString(
+                        if (release.isDirectApk) R.string.update_btn_download else R.string.update_btn_view_release
+                    ),
+                    color = Color.Black,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedButton(
+                onClick = onLaterClick,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = context.getString(R.string.update_btn_later),
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppUpdateFooterCard(
+    currentVersion: String,
+    isChecking: Boolean,
+    statusText: String?,
+    onCheckClick: () -> Unit
+) {
+    val context = LocalContext.current
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF1E1E1E)),
+        shape = RoundedCornerShape(16.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 12.dp)
+            ) {
+                Text(
+                    text = context.getString(R.string.update_footer_version, currentVersion),
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Medium,
+                    fontFamily = WorkSans,
+                    color = Color.White
+                )
+                if (!statusText.isNullOrBlank()) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = statusText,
+                        fontSize = 12.sp,
+                        color = Color(0xFF9E9E9E)
+                    )
+                }
+            }
+            OutlinedButton(
+                onClick = onCheckClick,
+                enabled = !isChecking,
+                shape = RoundedCornerShape(8.dp),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) {
+                Text(
+                    text = context.getString(
+                        if (isChecking) R.string.update_btn_checking else R.string.update_btn_check
+                    ),
+                    color = if (isChecking) Color(0xFF9E9E9E) else Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    textAlign = TextAlign.Center
+                )
+            }
         }
     }
 }
@@ -407,23 +689,33 @@ fun OneAppScreen() {
 /** Snapshot of everything the keep-awake card shows; data class so polling can diff it. */
 data class KeepAwakeUiState(
     val active: Boolean,
+    val serviceRunning: Boolean,
     val endTime: String,
     val systemTimeoutMs: Int?,
     val restorePendingMs: Int?,
     val canDrawOverlays: Boolean,
     val canWriteSettings: Boolean,
+    val canScheduleExactAlarms: Boolean,
 ) {
     companion object {
         fun read(context: Context): KeepAwakeUiState {
             val active = KeepAwake.isActive(context)
             val engine = KeepAwake.engine(context)
+            val exactAlarms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val am = context.getSystemService(android.app.AlarmManager::class.java)
+                am?.canScheduleExactAlarms() == true
+            } else {
+                true
+            }
             return KeepAwakeUiState(
                 active = active,
+                serviceRunning = KeepAwake.isServiceRunning(),
                 endTime = if (active) KeepAwake.formatEndTime(context) else "",
                 systemTimeoutMs = KeepAwake.systemTimeout(context),
                 restorePendingMs = if (!active && engine.restoreOwed()) engine.originalTimeout() else null,
                 canDrawOverlays = KeepAwake.canDrawOverlays(context),
                 canWriteSettings = KeepAwake.canWriteSettings(context),
+                canScheduleExactAlarms = exactAlarms,
             )
         }
     }
@@ -458,6 +750,7 @@ fun KeepAwakeCard(
     state: KeepAwakeUiState,
     onToggleClick: () -> Unit,
     onRestoreClick: () -> Unit,
+    onResetTimeoutClick: () -> Unit,
     onOverlayClick: () -> Unit,
     onWriteSettingsClick: () -> Unit,
     onAddTileClick: () -> Unit
@@ -526,6 +819,53 @@ fun KeepAwakeCard(
                 ) {
                     Text(text = context.getString(R.string.keep_awake_btn_restore), color = Color.White)
                 }
+            }
+
+            if (state.active && !state.serviceRunning) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = context.getString(R.string.keep_awake_service_missing),
+                    fontSize = 12.sp,
+                    color = Color(0xFFFF9800)
+                )
+            } else if (
+                !state.active &&
+                state.restorePendingMs == null &&
+                state.systemTimeoutMs == KeepAwakeEngine.DEFAULT_TARGET_TIMEOUT_MS
+            ) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Text(
+                    text = context.getString(R.string.keep_awake_stuck_30m),
+                    fontSize = 12.sp,
+                    color = Color(0xFFFF9800)
+                )
+                if (state.canWriteSettings) {
+                    OutlinedButton(
+                        onClick = onResetTimeoutClick,
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.padding(top = 6.dp)
+                    ) {
+                        Text(text = context.getString(R.string.keep_awake_btn_reset_30s), color = Color.White)
+                    }
+                }
+            }
+
+            if (!state.canDrawOverlays) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = context.getString(R.string.keep_awake_overlay_hint),
+                    fontSize = 12.sp,
+                    color = Color(0xFFCCCCCC)
+                )
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !state.canScheduleExactAlarms) {
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = context.getString(R.string.keep_awake_exact_alarm_hint),
+                    fontSize = 12.sp,
+                    color = Color(0xFF9E9E9E)
+                )
             }
 
             Spacer(modifier = Modifier.height(14.dp))

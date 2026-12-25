@@ -2,13 +2,6 @@
     <string name="app_name">One</string>
     <string name="widget_name">Niagara Glance</string>
     <string name="widget_description">1:1 Stackable Niagara Glance widget for Niagara Launcher</string>
-    <string name="permission_calendar_title">Calendar Access</string>
-    <string name="permission_calendar_desc">Required to display upcoming agenda events on your widget.</string>
-    <string name="permission_location_title">Location Access</string>
-    <string name="permission_location_desc">Required to fetch local weather and temperature.</string>
-    <string name="btn_grant">Grant Permission</string>
-    <string name="status_granted">Granted</string>
-    <string name="status_not_granted">Not Granted</string>
 
     <!-- Keep-awake (Quick Settings tile + in-app card) -->
     <string name="tile_screen_timeout_label">Keep Awake</string>
@@ -34,10 +27,17 @@
     <string name="keep_awake_overlay_title">Display over other apps</string>
     <string name="keep_awake_overlay_desc">Recommended. Uses the system keep-screen-on window, the most reliable method on ColorOS.</string>
     <string name="keep_awake_write_title">Modify system settings</string>
-    <string name="keep_awake_write_desc">Optional. Also sets Auto screen off to 30 min during a session and restores it after.</string>
+    <string name="keep_awake_write_desc">Fallback only. Used when Display over other apps is off (sets Auto screen off to 30 min during a session).</string>
     <string name="keep_awake_tile_added">Tile added to Quick Settings.</string>
     <string name="keep_awake_tile_exists">Tile is already added.</string>
     <string name="keep_awake_tile_manual">Open Quick Settings → tap edit (pencil) → drag “Keep Awake” into your tiles.</string>
+    <string name="keep_awake_service_missing">Keep-awake hold is not running. Tap Turn Off or reopen One to retry.</string>
+    <string name="keep_awake_stuck_30m">Auto screen off is set to 30 minutes even though Keep Awake is off.</string>
+    <string name="keep_awake_btn_reset_30s">Reset to 30 seconds</string>
+    <string name="keep_awake_overlay_hint">On ColorOS, system settings can revert Auto screen off back to 30s. Allow “Display over other apps” below for a reliable hold.</string>
+    <string name="keep_awake_exact_alarm_hint">Allow “Alarms &amp; Reminders” below so the 30-minute timer stops on time.</string>
+    <string name="keep_awake_reset_ok">Auto screen off reset to 30 seconds.</string>
+    <string name="keep_awake_reset_failed">Could not reset Auto screen off. Allow “Modify system settings” and try again.</string>
 
     <!-- Keep-awake foreground service -->
     <string name="stay_awake_notif_title">Screen staying awake</string>
@@ -48,10 +48,19 @@
     <string name="keep_awake_restore_notif_text">Tap to restore it to %1$s.</string>
     <string name="stay_awake_channel_desc">Shows while the 30-minute keep-awake session is active.</string>
 
-    <!-- Widget picker preview (static sample content, never shown at runtime) -->
-    <string name="widget_preview_clock" translatable="false">1:37</string>
-    <string name="widget_preview_date" translatable="false">Wed, 9 Sept</string>
-    <string name="widget_preview_battery" translatable="false">89%</string>
-    <string name="widget_preview_temp" translatable="false">27°</string>
-    <string name="widget_preview_agenda" translatable="false">Play · today</string>
+    <!-- In-app update checker -->
+    <string name="update_card_title">Update Available</string>
+    <string name="update_version_badge">v%1$s</string>
+    <string name="update_card_desc_apk">You have v%1$s. Download the latest APK to update in-place.</string>
+    <string name="update_card_desc_page">You have v%1$s. Open the release page to download the latest APK.</string>
+    <string name="update_btn_download">Download Update</string>
+    <string name="update_btn_view_release">View Release</string>
+    <string name="update_btn_later">Later</string>
+    <string name="update_open_failed_toast">Could not open update link.</string>
+    <string name="update_footer_version">One v%1$s</string>
+    <string name="update_btn_check">Check for Updates</string>
+    <string name="update_btn_checking">Checking…</string>
+    <string name="update_status_up_to_date">You\'re on the latest version.</string>
+    <string name="update_status_available">Update v%1$s available.</string>
+    <string name="update_toast_available">Update v%1$s available</string>
 </resources>
