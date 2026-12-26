@@ -3,39 +3,53 @@
     <string name="widget_name">Niagara Glance</string>
     <string name="widget_description">1:1 Stackable Niagara Glance widget for Niagara Launcher</string>
 
+    <!-- Header and shared UI controls -->
+    <string name="header_status_ready">Ready</string>
+    <plurals name="header_status_left">
+        <item quantity="one">%1$d left</item>
+        <item quantity="other">%1$d left</item>
+    </plurals>
+    <string name="action_allow">Allow</string>
+    <string name="action_expand">Expand</string>
+    <string name="action_collapse">Collapse</string>
+    <string name="state_expanded">Expanded</string>
+    <string name="state_collapsed">Collapsed</string>
+    <string name="cd_granted">Granted</string>
+
     <!-- Keep-awake (Quick Settings tile + in-app card) -->
     <string name="tile_screen_timeout_label">Keep Awake</string>
     <string name="tile_subtitle_until">Until %1$s</string>
     <string name="tile_subtitle_off">Off</string>
 
     <string name="keep_awake_on_toast">Screen stays awake until %1$s</string>
-    <string name="keep_awake_on_weak_toast">Screen stays awake until %1$s. For best reliability allow “Display over other apps” in One.</string>
+    <string name="keep_awake_on_weak_toast">On until %1$s. Allow Overlay for reliability.</string>
     <string name="keep_awake_off_toast">Keep-awake off</string>
     <string name="keep_awake_off_restored_toast">Keep-awake off. Auto screen off back to %1$s.</string>
     <string name="keep_awake_off_restore_failed_toast">Keep-awake off. Could not restore Auto screen off to %1$s yet; One will retry.</string>
     <string name="keep_awake_failed_toast">Could not start keep-awake. Open One and try again.</string>
 
-    <string name="keep_awake_card_title">Keep Screen Awake</string>
-    <string name="keep_awake_card_desc">Keeps the screen on for 30 minutes, then lets it sleep normally again. Use the button or the Quick Settings tile.</string>
-    <string name="keep_awake_status_active">On until %1$s</string>
-    <string name="keep_awake_status_inactive">Off · Auto screen off is %1$s</string>
-    <string name="keep_awake_btn_start">Keep Awake 30 min</string>
+    <string name="keep_awake_card_title">Keep Awake</string>
+    <string name="keep_awake_status_active">Until %1$s</string>
+    <string name="keep_awake_status_inactive">Off · %1$s</string>
+    <string name="keep_awake_btn_start">Start 30 min</string>
     <string name="keep_awake_btn_stop">Turn Off</string>
-    <string name="keep_awake_btn_add_tile">Add Tile to Quick Settings</string>
-    <string name="keep_awake_restore_pending">Auto screen off is still changed (should be %1$s).</string>
-    <string name="keep_awake_btn_restore">Restore now</string>
-    <string name="keep_awake_overlay_title">Display over other apps</string>
-    <string name="keep_awake_overlay_desc">Recommended. Uses the system keep-screen-on window, the most reliable method on ColorOS.</string>
-    <string name="keep_awake_write_title">Modify system settings</string>
-    <string name="keep_awake_write_desc">Fallback only. Used when Display over other apps is off (sets Auto screen off to 30 min during a session).</string>
+    <string name="keep_awake_btn_add_tile">Tile</string>
+    <string name="keep_awake_add_tile_cd">Add Quick Settings tile</string>
+    <string name="keep_awake_restore_pending">Auto off should be %1$s.</string>
+    <string name="keep_awake_btn_restore">Restore</string>
+    <string name="keep_awake_overlay_title">Overlay</string>
+    <string name="keep_awake_tag_recommended">Recommended</string>
+    <string name="keep_awake_write_title">System timeout</string>
+    <string name="keep_awake_tag_fallback">Fallback</string>
+    <string name="keep_awake_mode_on">On</string>
+    <string name="keep_awake_mode_off">Off</string>
     <string name="keep_awake_tile_added">Tile added to Quick Settings.</string>
     <string name="keep_awake_tile_exists">Tile is already added.</string>
     <string name="keep_awake_tile_manual">Open Quick Settings → tap edit (pencil) → drag “Keep Awake” into your tiles.</string>
-    <string name="keep_awake_service_missing">Keep-awake hold is not running. Tap Turn Off or reopen One to retry.</string>
-    <string name="keep_awake_stuck_30m">Auto screen off is set to 30 minutes even though Keep Awake is off.</string>
-    <string name="keep_awake_btn_reset_30s">Reset to 30 seconds</string>
-    <string name="keep_awake_overlay_hint">On ColorOS, system settings can revert Auto screen off back to 30s. Allow “Display over other apps” below for a reliable hold.</string>
-    <string name="keep_awake_exact_alarm_hint">Allow “Alarms &amp; Reminders” below so the 30-minute timer stops on time.</string>
+    <string name="keep_awake_service_missing">Hold stopped. Tap Turn Off to retry.</string>
+    <string name="keep_awake_stuck_30m">Auto off is stuck at 30m.</string>
+    <string name="keep_awake_btn_reset_30s">Reset 30s</string>
+    <string name="keep_awake_exact_alarm_hint">Allow Exact alarms below for on-time stop.</string>
     <string name="keep_awake_reset_ok">Auto screen off reset to 30 seconds.</string>
     <string name="keep_awake_reset_failed">Could not reset Auto screen off. Allow “Modify system settings” and try again.</string>
 
@@ -48,19 +62,37 @@
     <string name="keep_awake_restore_notif_text">Tap to restore it to %1$s.</string>
     <string name="stay_awake_channel_desc">Shows while the 30-minute keep-awake session is active.</string>
 
+    <!-- Permissions -->
+    <string name="permissions_section_title">Permissions</string>
+    <string name="permissions_count">%1$d/%2$d</string>
+    <string name="perm_background_title">Background</string>
+    <string name="perm_background_hint">Unrestricted clock sync</string>
+    <string name="perm_calendar_title">Calendar</string>
+    <string name="perm_calendar_hint">Agenda on widget</string>
+    <string name="perm_location_title">Location</string>
+    <string name="perm_location_hint">Local weather</string>
+    <string name="perm_notifications_title">Notifications</string>
+    <string name="perm_notifications_hint">Live sync service</string>
+    <string name="perm_exact_alarms_title">Exact alarms</string>
+    <string name="perm_exact_alarms_hint">On-time clock ticks</string>
+
+    <!-- Guide -->
+    <string name="guide_section_title">Stack in Niagara</string>
+    <string name="guide_step_1">Long-press home widget area → Add Custom Widget → Niagara Glance.</string>
+    <string name="guide_step_2">Long-press the widget to stack and swipe.</string>
+
     <!-- In-app update checker -->
-    <string name="update_card_title">Update Available</string>
+    <string name="update_card_title">Update ready</string>
     <string name="update_version_badge">v%1$s</string>
-    <string name="update_card_desc_apk">You have v%1$s. Download the latest APK to update in-place.</string>
-    <string name="update_card_desc_page">You have v%1$s. Open the release page to download the latest APK.</string>
-    <string name="update_btn_download">Download Update</string>
-    <string name="update_btn_view_release">View Release</string>
+    <string name="update_installed_version">Installed v%1$s</string>
+    <string name="update_btn_download">Download</string>
+    <string name="update_btn_view_release">Open</string>
     <string name="update_btn_later">Later</string>
     <string name="update_open_failed_toast">Could not open update link.</string>
     <string name="update_footer_version">One v%1$s</string>
-    <string name="update_btn_check">Check for Updates</string>
+    <string name="update_btn_check">Check</string>
     <string name="update_btn_checking">Checking…</string>
-    <string name="update_status_up_to_date">You\'re on the latest version.</string>
+    <string name="update_status_up_to_date">Up to date</string>
     <string name="update_status_available">Update v%1$s available.</string>
     <string name="update_toast_available">Update v%1$s available</string>
 </resources>
